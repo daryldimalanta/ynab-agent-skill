@@ -26,5 +26,7 @@ Record the host, model, canonical skill/source identity, supplied fictional arti
 - Several items in one category: regular estimate with complete recoverable item context.
 - Partial capture leaves several same-category items: regular remainder with exact covered/remaining totals.
 - Multi-category order: each actual charge and remainder selects shape independently.
-- Same-category context exceeds the parent memo limit: stop for shorter complete evidence; no silent truncation or split fallback.
+- Same-category generated parent exceeds 500 characters: propose condensed free text and show its count, preserve fixed recovery fields/IDs/exact unit amounts, and rebuild through supported inputs before draft review.
+- Multi-category parent or one/more item/category split memos exceed 500 characters: apply the same procedure independently to each memo, preserving allocation-specific amounts and context.
+- Required recovery fields alone prevent a complete candidate from fitting: explain that constraint and keep the draft blocked; do not remove fields, hand-edit sealed state, truncate text or fall back to same-category splits.
 - Fresh host: recover/adopt compact multi-item regular parents using current records and fresh evidence, without importing old approval.

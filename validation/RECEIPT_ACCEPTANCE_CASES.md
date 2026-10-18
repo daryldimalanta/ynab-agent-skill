@@ -65,5 +65,8 @@ For each future run, record: case identifier; supplied facts/instructions; gener
 - Several receipt items, taxes and a documented tip all assigned to one category: propose a regular transaction and one complete reviewed parent memo.
 - Allocation references use an ID and a group/name that resolve to the same category: keep a regular transaction.
 - Two distinct categories: preserve split amounts and category-specific memos.
-- Regular memo would exceed 500 characters: request shorter complete context without losing ownership/purpose or creating a split to store text.
+- Regular parent memo exceeds 500 characters: proactively propose complete condensed text with an exact count at most 500, preserving monetary/ownership/purpose details and any requested marker; include that exact candidate in draft review.
+- Multi-category receipt has a short parent and one overlong category memo: condense the affected split independently, label its category/amount/count, and preserve only that allocation's item/tax/tip/ownership context. Other memos retain their applicable preservation rules.
+- Both parent and several category memos exceed the limit: propose and count each candidate independently; no memo may borrow unused capacity from another.
+- Complete wording cannot fit or an already-approved memo would change: explain the essential constraint and obtain clarification/fresh draft review as applicable; no truncation, extra split or reuse of old approval.
 - Older uncertain split draft: reconcile its original reviewed payload before proposing any replacement.

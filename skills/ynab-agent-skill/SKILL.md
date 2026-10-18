@@ -84,7 +84,7 @@ Use the reference's read-only recovery and explicit adoption/finalization routes
 
 ## Receipt proposals
 
-Before composing parent or category-line memos, read [memo guidance](references/memos.md).
+Before composing parent or category-line memos, read [memo guidance](references/memos.md). Measure each complete parent and split memo independently. If generated text exceeds 500 characters, proactively propose a condensed version with its character count for the concrete draft review, following the reference's preservation and purchase-recovery rules. This applies to both regular and multi-category transactions; a short parent does not excuse an overlong category split memo.
 
 Translate the receipt and the user's instructions into proposal version 1. Store it only in a private local JSON file under the local application directory or `/private/tmp`, owned by the current user with mode `600`. Do not put it in source control.
 

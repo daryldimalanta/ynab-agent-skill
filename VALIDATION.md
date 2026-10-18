@@ -1,5 +1,13 @@
 # Validation
 
+## Memo condensation guidance — 2026-10-18 (UTC)
+
+CLI/runtime version remains **0.10.0**, base `1aeccd35a590484ee874b5af37d3879f17472d9f` plus instruction/documentation changes. The skill now requires a proposed condensed version with an exact character count whenever a generated parent or category split memo exceeds 500 characters. Each memo is checked independently for regular and multi-category transactions. The final candidate is part of the concrete draft review; essential monetary/purpose/ownership details and structured purchase recovery fields must be preserved. Unresolvable overflow remains blocked for focused clarification. Runtime validation, sealed approval and recovery behavior are unchanged.
+
+Source/manifest/relative-link/documented-command consistency passed, along with Skill Creator metadata validation and diff whitespace. **19 existing synthetic checks passed** with exit 0: all 15 single-category receipt regressions plus purchase overflow, compact quantity/context recovery, overlong split memo and parent-marker overflow boundaries. These validate the unchanged constraints; they do not establish model interpretation quality or automatic semantic condensation. Generic receipt and purchase interpretation acceptance scenarios were expanded and remain unexecuted.
+
+Exact changed source SHA-256: `8152e487f5eda4956c38baed7e60aaf769d3da9134ab31c4253eb007fe469b10` (designated generated reports excluded). The prior full result below passed 340 core/50 safety/41 faults on digest `2ad4a2c4872317de339d4986d305ea08e67cc16bdd96266004cafe1c3e93dacb`; that report predates these guidance bytes and is not a current full-source report. The financial suites/mutations were not rerun for this instruction-only follow-up; implementation and test files are unchanged. No live account, credential, financial operation or remote publication was performed. Review found only generic guidance and fictional acceptance scenarios in the selected change; private coordination and installation preferences remain outside source.
+
 ## Single-category transactions — 2026-10-18 (UTC)
 
 Version **0.10.0**, base `057811305318755a5557208909e694939486bd89` plus the regular receipt/purchase categorization change. Supported runtime remains Python 3.12 on macOS; verified with **Python 3.12.15**, Darwin `25.6.0` / `arm64`. One distinct resolved category now produces a regular transaction, regardless of item/allocation count. Multiple categories retain splits. Receipt drafts use the same validation, sealed review, unapproved categorization/readback and separate approval/recovery boundary. Regular purchase memos preserve complete recoverable item context, with overflow rejected rather than truncated or split by item count.
