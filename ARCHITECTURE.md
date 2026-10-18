@@ -206,10 +206,10 @@ For a confirmed missing payee, `draft-receipt-create --new-payee` seals the exac
 
 1. The agent reads the user's receipt facts and guidance, obtains an exact account/date/amount match, and retrieves the full transaction. `match` reports the full candidate count before applying a display limit. Unique-match discipline is partly enforced by the skill; an explicit-ID draft is not bound to a stored match result.
 2. The agent writes a private proposal. `_validated_receipt_proposal()` reads it through `state.py`, obtains currency settings, and invokes `receipts.py` with a category resolver.
-3. `assess-receipt` chooses a route: an unapproved unsplit record can be drafted for conversion; matching existing splits can be drafted for approval; mismatched splits require manual correction; already-approved records are reported.
+3. `assess-receipt` chooses a route: an unapproved unsplit record can be drafted for regular categorization or multi-category split conversion; matching existing splits can be drafted for approval; mismatched splits require manual correction; already-approved records are reported.
 4. A draft stores the reviewed payload, normalized proposal, before-state fingerprint/invariants, and summary. The agent presents those facts and obtains the user's approval of that specific draft.
 5. `drafts apply` loads and verifies the seal, checks confirmation/status/age, acquires locks, and rereads an existing target to reject changes since drafting. It persists `write_started` before sending a write.
-6. For conversion or creation, categorization is sent with `approved: false`. A known returned ID is persisted before readback. Saved fields and split lines must match the expected result.
+6. For regular categorization, conversion or creation, categorization is sent with `approved: false`. A known returned ID is persisted before readback. Saved fields and split lines must match the expected result.
 7. If approval was requested and categorization verifies, the workflow rereads the transaction, verifies it again, sends approval separately, then reads back and verifies the final result.
 
 ```mermaid
@@ -241,6 +241,14 @@ Private `purchases/<UUID>.json` under the existing application root holds origin
 `drafts reconcile` reads uncertain outcomes; `resume` sends only unattempted reviewed steps. Unknown creation IDs require independent unique candidate recovery and GET reconciliation; no amount-only guess or replay. `purchases draft-resume` creates a fresh review after expiry/rejection or positively identified interrupted outcomes, retaining verified remainder records through observation steps. Local cancellation releases only a batch with no attempted children. Batch writes are not atomic: temporary duplicates can remain after interruption, and local locks cannot prevent external YNAB edits or native matching. A changed record stops retirement; no automatic rollback removes actuals.
 
 Commands, proposal shapes, standalone-host recovery and limits are in [the purchase reference](skills/ynab-agent-skill/references/purchases.md). Synthetic HTTP regressions are in [test_purchases.py](tests/test_purchases.py); [purchase fault checks](validation/audit_purchase_checks.py) require passing controls and exercised assertion failures. [Purchase acceptance cases](validation/PURCHASE_ACCEPTANCE_CASES.md) explicitly separate unrun host interpretation/live behavior from offline checks.
+
+### Category shape and compatibility (0.10.0)
+
+`transactions._receipt_payload` chooses a direct parent category when allocations resolve to one ID; multiple distinct IDs retain split rows. `assess-receipt` exposes `draft_categorization_available` with `draft-receipt-categorize` for the regular path. The new `receipt_categorize` operation shares the receipt execution, unapproved write/readback, separate approval and reconciliation boundary. The historical `receipt_split` workflow envelope remains for stored-format compatibility. Verification uses the sealed payload shape, checks the exact regular parent category and absence of live split rows, and accepts the API's internal Split category only for intended split payloads.
+
+`purchase_memos.allocation_payload` counts distinct selected categories rather than item groups. Regular purchase parents carry single-item recovery fields or compact multi-item `Items` arrays containing exact unit amounts and context; `parse_items` decodes either format and verifies conservation. Full item evidence remains in private purchase models. Memo overflow blocks drafting rather than inventing same-category splits. Pending memo validation occurs after already-posted allocations have been excluded, so a fully covered large order does not need an unused pending memo. Existing posted split rows can still match their exact legacy item representation and remain unchanged during finalization.
+
+`require_category_shape` blocks pending receipt/purchase writes that would introduce single-category splits; purchase batches preflight unattempted steps before any write. Previously sealed payloads and review-digest fields are never migrated. Read-only reconciliation, existing approval-only drafts and approval-only resume use the original intended payload, including older already-written split records. Fresh review is required for obsolete unattempted split intent. Regular purchase readback explicitly checks absence of split rows even when the transport payload omits that field.
 
 ## Data records and recovery
 
@@ -289,6 +297,7 @@ This tree describes the implementation; it is not a sample of anyone's private s
 | --- | --- |
 | [tests/test_receipts.py](tests/test_receipts.py) | Proposal arithmetic, normalization, currency precision, memos, and unsupported tender inputs |
 | [tests/test_budget_tools.py](tests/test_budget_tools.py) | Money conversion, state/transport basics, matching, draft/apply behavior, split verification, and concurrency |
+| [tests/test_single_category.py](tests/test_single_category.py) | Regular receipt routing, exact payload/readback, refunds, memo semantics, seals, expiry, uncertainty and legacy-draft compatibility |
 | [tests/test_receipt_creation.py](tests/test_receipt_creation.py) | Explicit receipt creation, readback, approval, lost responses, and preventing replay |
 | [tests/test_new_payee.py](tests/test_new_payee.py) | Confirmed missing-payee drafts, unchanged existing-payee behavior, API contract, identity verification, rate waits, and recovery without replay |
 | [tests/test_receipt_contract_workflow.py](tests/test_receipt_contract_workflow.py) | Real `YnabClient` with an offline server/transport; query filters, JSON wrappers, exact categories/memos, and recovery |
@@ -299,6 +308,7 @@ This tree describes the implementation; it is not a sample of anyone's private s
 | [tests/test_mutation_gates.py](tests/test_mutation_gates.py) | Mutation runners reject missed faults, test errors, and empty/failing controls |
 | [tests/test_budget_planning.py](tests/test_budget_planning.py) | Monthly amounts, exact assignments, explicit review, stale-state/rate-wait checks, seals, locks and read-only recovery |
 | [tests/test_deletion.py](tests/test_deletion.py) | Deletion eligibility, protected-state confirmation, sealed previews, readback/recovery, private history, duplicate prevention and manual/split restoration |
+| [validation/audit_single_category_checks.py](validation/audit_single_category_checks.py) | Five exercised faults for regular receipt/purchase shape, category and no-split readback, and obsolete pending split rejection |
 | [validation/audit_mutation_checks.py](validation/audit_mutation_checks.py) | Seven deliberate in-memory workflow/transport faults |
 | [validation/audit_new_payee_checks.py](validation/audit_new_payee_checks.py) | Four deliberate missing-payee faults |
 | [validation/audit_transaction_read_checks.py](validation/audit_transaction_read_checks.py) | Ten deliberate ID/path, split-context, default-contract and request-count faults |
@@ -306,7 +316,7 @@ This tree describes the implementation; it is not a sample of anyone's private s
 
 Some tests share fixtures across both directories: `FakeClient` lives in `tests/test_budget_tools.py`, and `OfflineCase` / `ReviewClient` live in `validation/test_post_implementation_safety.py`. Keep both directories available when running tests. `validation` works as a Python namespace package without an `__init__.py`.
 
-Run both unittest discovery commands and all five mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
+Run both unittest discovery commands and all six mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
 
 ## Where to make a change
 

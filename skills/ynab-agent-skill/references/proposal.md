@@ -40,3 +40,11 @@ The reference, match evidence, allocation memo and allocation evidence are requi
 For explicitly requested creation only, `transaction_id` must be null, and expected account/date/amount must match the creation arguments. Match evidence must describe the creation request and duplicate check rather than falsely claim an existing match. If a missing payee was explicitly confirmed, include its exact name and that confirmation in match evidence; pass the name with `--new-payee` instead of `--payee`. Payee intent is sealed in the generated draft, so no new proposal-schema field is needed. Agreement to create a payee does not replace approval of the concrete transaction draft.
 
 The validator checks arithmetic and known API constraints. It cannot prove that receipt interpretation, the category guidance, or tax attribution is correct. Keep unresolved evidence in `receipt.unresolved`; any entry blocks application.
+
+## Transaction shape (CLI 0.10.0)
+
+The resolved category IDs determine shape. One category posts the full signed amount directly on a regular transaction, even when several allocations use different references to that same ID. Multiple categories post split rows. `allocations` remain itemized private evidence in both cases; the proposal version and required fields are unchanged.
+
+Use `assess-receipt` to select `draft-receipt-categorize` for one category or `draft-receipt-split` for multiple categories. Explicit split drafting rejects single-category proposals. `draft-receipt-create` selects the appropriate shape automatically. Draft review shows `transaction_shape`, `category_count`, allocations and the exact posted parent memo. For regular transactions, prepare that memo with all meaningful details; allocation memos are not automatically appended or uploaded separately. Existing parent preserve/clear rules still apply.
+
+Existing split corrections remain manual. Older pending drafts requesting a single-category split need fresh review; uncertain writes are reconciled against their original stored payload, never silently converted or replayed.

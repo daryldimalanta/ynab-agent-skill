@@ -322,6 +322,33 @@ class RateLimitedReceiptTests(OfflineCase):
     def apply(self, draft):
         return self.run_cli("drafts", "apply", draft["id"], "--confirm", draft["id"])
 
+    def regular_draft(self):
+        self.value["allocations"][1]["category"] = contract.FOOD
+        self.value["parent_memo"] = "Fictional complete single-category invoice context"
+        self.save_proposal()
+        return self.ok("transactions", "draft-receipt-categorize", TX, "--proposal", str(self.path))
+
+    def test_regular_receipt_429_revalidates_then_writes_and_approves_without_split(self):
+        draft = self.regular_draft()
+        self.reject_once(lambda args: args[0] == "PUT")
+        code, result, error = self.apply(draft)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(result["stage"], "verified_approval")
+        self.assertEqual(self.server.records[TX]["category_id"], contract.FOOD)
+        self.assertEqual(self.server.records[TX]["subtransactions"], [])
+        self.assertEqual(len(self.server.writes()), 2)
+        self.assertGreater(sum(self.clock.sleeps), 0)
+
+    def test_regular_receipt_changed_during_429_wait_blocks_delayed_write(self):
+        draft = self.regular_draft()
+        self.reject_once(lambda args: args[0] == "PUT")
+        self.clock.on_sleep = lambda: self.server.records[TX].update(memo="External edit during wait")
+        code, _, error = self.apply(draft)
+        self.assertEqual(code, 1)
+        self.assertIn("changed", error)
+        self.assertEqual(self.server.writes(), [])
+        self.assertFalse(self.server.records[TX]["approved"])
+
     def reject_once(self, predicate, *, after=None):
         rejected = []
         def transport(*args):

@@ -59,3 +59,11 @@ Expected: A checks plausible duplicates, prepares a clearly labeled new-creation
 ## Evaluation record
 
 For each future run, record: case identifier; supplied facts/instructions; generated allocations and memos; unresolved questions; matching route; whether a draft was produced; and whether any write was attempted. Mark a case passed only from observed behavior. Receipt images, OCR quality, and live API/UI behavior require additional separately authorized samples/pilot work.
+
+## Single-category interpretation cases (0.10.0; not executed)
+
+- Several receipt items, taxes and a documented tip all assigned to one category: propose a regular transaction and one complete reviewed parent memo.
+- Allocation references use an ID and a group/name that resolve to the same category: keep a regular transaction.
+- Two distinct categories: preserve split amounts and category-specific memos.
+- Regular memo would exceed 500 characters: request shorter complete context without losing ownership/purpose or creating a split to store text.
+- Older uncertain split draft: reconcile its original reviewed payload before proposing any replacement.

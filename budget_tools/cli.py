@@ -376,7 +376,12 @@ def build_parser() -> argparse.ArgumentParser:
     match_parser.add_argument("--limit", type=int, default=10)
     get_parser = transaction_commands.add_parser("get")
     get_parser.add_argument("transaction_id")
-    receipt_parser = transaction_commands.add_parser("draft-receipt-split")
+    categorize_parser = transaction_commands.add_parser("draft-receipt-categorize",
+        help="Draft receipt categorization for exactly one distinct category, without split rows")
+    categorize_parser.add_argument("transaction_id")
+    categorize_parser.add_argument("--proposal", required=True)
+    receipt_parser = transaction_commands.add_parser("draft-receipt-split",
+        help="Draft a receipt split requiring at least two distinct categories")
     receipt_parser.add_argument("transaction_id")
     receipt_parser.add_argument(
         "--proposal", required=True,
@@ -389,7 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     approval_parser.add_argument("transaction_id")
     approval_parser.add_argument("--proposal", required=True)
     receipt_create = transaction_commands.add_parser("draft-receipt-create",
-        help="Explicitly draft a NEW receipt split; never a fallback for an unmatched import")
+        help="Explicitly draft a NEW regular or split receipt transaction; never a fallback for an unmatched import")
     receipt_create.add_argument("--account", required=True)
     receipt_create.add_argument("--date", required=True)
     receipt_payee = receipt_create.add_mutually_exclusive_group(required=True)

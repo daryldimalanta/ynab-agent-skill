@@ -261,16 +261,19 @@ class ReceiptContractWorkflow(OfflineCase):
         self.value["receipt"]["components"] = components or [{"label": "Purchase", "amount": "28.80"}]
         self.value["allocations"] = [{"category": "Example Group A: " + category, "amount": "28.80",
                                       "memo": memo, "evidence": "Synthetic receipt, one category"}]
-        draft = self.draft()
+        self.save_proposal()
+        draft = self.ok("transactions", "draft-receipt-categorize", TX, "--proposal", str(self.path))
+        self.assertEqual(draft["summary"]["transaction_shape"], "regular")
         self.assertEqual(draft["receipt_review"]["parent_memo"], memo)
         self.assertEqual(draft["receipt_review"]["allocations"][0]["memo"], memo)
         self.assertEqual(self.server.writes(), [], "Draft review must remain read-only")
         result = self.ok("drafts", "apply", draft["id"], "--confirm", draft["id"])
         self.assertEqual(result["stage"], "verified_approval")
         payload = self.server.writes()[0][3]["transaction"]
-        expected = [{"amount": -28800, "category_id": category_id, "memo": memo}]
-        self.assertEqual((payload["memo"], payload["subtransactions"]), (memo, expected))
-        self.assertEqual((self.server.records[TX]["memo"], self.lines(self.server.records[TX])), (memo, expected))
+        self.assertEqual(payload, {"category_id": category_id, "memo": memo, "approved": False})
+        self.assertEqual((self.server.records[TX]["memo"], self.server.records[TX]["category_id"]),
+                         (memo, category_id))
+        self.assertEqual(self.lines(self.server.records[TX]), [])
         self.assertEqual(self.server.records[TX]["amount"], -28800)
 
     def test_whole_dollar_tip_memo_preserved(self):

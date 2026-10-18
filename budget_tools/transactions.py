@@ -100,6 +100,9 @@ def _generic_expected(draft: dict[str, Any]) -> dict[str, Any]:
             raise CliError("Legacy draft lacks verification invariants; create a fresh draft")
         expected.update(draft["before_invariants"])
     expected.update(draft["payload"])
+    if (draft.get("workflow") == "purchase_step" and "category_id" in draft["payload"]
+            and not draft["payload"].get("subtransactions")):
+        expected["subtransactions"] = []
     new_payee_name = _new_payee_name(draft)
     if new_payee_name is not None:
         expected["payee_name"] = new_payee_name
@@ -266,14 +269,14 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
     if command == "draft-receipt-create":
         account = _resolve_account(client, plan_id, args.account)
         if account.get("on_budget") is False:
-            raise CliError("Receipt split creation requires an on-budget account")
+            raise CliError("Receipt creation requires an on-budget account")
         if args.new_payee is not None:
             _require_missing_payee(client, plan_id, args.new_payee)
             payee = {"id": None, "name": args.new_payee}
         else:
             payee = _resolve_payee(client, plan_id, args.payee)
         if payee.get("transfer_account_id"):
-            raise CliError("Receipt split creation does not support transfer payees")
+            raise CliError("Receipt creation does not support transfer payees")
         current = {
             "id": None, "account_id": account["id"], "account_name": account.get("name"),
             "date": _parse_iso_date(args.date),
@@ -302,7 +305,7 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
         utils._json_output(utils._draft_public(draft))
         return
 
-    if command in {"assess-receipt", "draft-receipt-split", "draft-receipt-approval"}:
+    if command in {"assess-receipt", "draft-receipt-categorize", "draft-receipt-split", "draft-receipt-approval"}:
         current = client.get_transaction(plan_id, args.transaction_id)
         if current.get("deleted"):
             raise CliError("The transaction is deleted")
@@ -321,7 +324,7 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
             if current.get("approved"):
                 route = "already_approved"
             elif not existing_split:
-                route = "draft_split_available"
+                route = "draft_split_available" if payload.get("subtransactions") else "draft_categorization_available"
             elif split_check and split_check["verified"]:
                 route = "existing_split_matches"
             else:
@@ -338,7 +341,8 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
                     },
                     "verification": split_check,
                     "next_command": (
-                        "transactions draft-receipt-split" if route == "draft_split_available"
+                        "transactions draft-receipt-categorize" if route == "draft_categorization_available"
+                        else "transactions draft-receipt-split" if route == "draft_split_available"
                         else "transactions draft-receipt-approval" if route == "existing_split_matches"
                         and proposal["approve_after_verification"] else None
                     ),
@@ -346,14 +350,18 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
             )
             return
 
-        if command == "draft-receipt-split":
+        if command in {"draft-receipt-categorize", "draft-receipt-split"}:
+            wants_split = command == "draft-receipt-split"
+            if wants_split != bool(payload.get("subtransactions")):
+                correct = "draft-receipt-split" if payload.get("subtransactions") else "draft-receipt-categorize"
+                raise CliError(f"Use transactions {correct} for this proposal category count")
             if existing_split:
                 raise CliError(
                     "Existing split lines cannot be changed through the YNAB API; run assess-receipt"
                 )
             if current.get("approved"):
-                raise CliError("Receipt split drafting requires an unapproved transaction")
-            operation = "receipt_split"
+                raise CliError("Receipt categorization drafting requires an unapproved transaction")
+            operation = "receipt_split" if wants_split else "receipt_categorize"
         else:
             if not existing_split or not split_check or not split_check["verified"]:
                 raise CliError("The existing split does not exactly match the receipt proposal")
@@ -476,9 +484,16 @@ def _validated_receipt_proposal(
 def _receipt_payload(
     proposal: dict[str, Any], current: dict[str, Any]
 ) -> dict[str, Any]:
-    """Build an unapproved split; approval requires a separate verified write."""
+    """Choose regular or split shape from distinct resolved category IDs."""
     parent_memo = proposal.get("parent_memo")
     # None means preserve the existing memo; an explicit empty string clears it.
+    categories = {a["category_id"] for a in proposal["allocations"]}
+    if len(categories) == 1:
+        return {
+            "category_id": next(iter(categories)),
+            "memo": current.get("memo") if parent_memo is None else parent_memo,
+            "approved": False,
+        }
     return {
         "category_id": None,
         "memo": current.get("memo") if parent_memo is None else parent_memo,
@@ -530,6 +545,8 @@ def _receipt_draft_shape(
             "amount_currency": _currency_string(current.get("amount")),
             "payee": current.get("payee_name"),
             "allocation_count": len(proposal["allocations"]),
+            "category_count": len({a["category_id"] for a in proposal["allocations"]}),
+            "transaction_shape": "split" if payload.get("subtransactions") else "regular",
         },
     }
 
@@ -552,9 +569,9 @@ def _receipt_verification(
         "account_id": draft["proposal"]["expected"]["account_id"],
         "date": draft["proposal"]["expected"]["date"],
         "amount": draft["proposal"]["expected"]["amount_milliunits"],
-        "category_id": None,
+        "category_id": draft["payload"].get("category_id"),
         "memo": draft["payload"].get("memo"),
-        "subtransactions": draft["payload"]["subtransactions"],
+        "subtransactions": draft["payload"].get("subtransactions", []),
         "deleted": False,
     })
     new_payee_name = _new_payee_name(draft)
@@ -567,7 +584,8 @@ def _receipt_verification(
     # return its plan-specific "Split" category ID on the saved parent.
     # Accept only that representation; every child category, amount, payee,
     # memo and duplicate-line count is still compared by _verification.
-    if (saved.get("category_name") == "Split"
+    if (draft["payload"].get("subtransactions")
+            and saved.get("category_name") == "Split"
             and isinstance(saved.get("category_id"), str) and saved["category_id"]
             and isinstance(saved.get("subtransactions"), list) and saved["subtransactions"]):
         expected["category_id"] = saved["category_id"]

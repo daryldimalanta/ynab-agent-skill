@@ -20,3 +20,11 @@ This is an unexecuted host/model evaluation plan, separate from deterministic HT
 | Month boundary/backorder | Order in one month, captures weeks later in another | Show activity/date effects and preserve evidenced dates; ten days is not a discovery cutoff |
 
 Record the host, model, canonical skill/source identity, supplied fictional artifacts, extracted proposal, exact memo/category preview, abstention behavior, and observed outcome privately. Passing arithmetic tests is not proof of interpretation accuracy. Never weaken financial safety tests to make an interpretation example appear successful.
+
+## Single-category interpretation cases (0.10.0; not executed)
+
+- Several items in one category: regular estimate with complete recoverable item context.
+- Partial capture leaves several same-category items: regular remainder with exact covered/remaining totals.
+- Multi-category order: each actual charge and remainder selects shape independently.
+- Same-category context exceeds the parent memo limit: stop for shorter complete evidence; no silent truncation or split fallback.
+- Fresh host: recover/adopt compact multi-item regular parents using current records and fresh evidence, without importing old approval.

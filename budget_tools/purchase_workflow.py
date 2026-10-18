@@ -407,6 +407,10 @@ def execute(
             active_record(store, parent)
             client = client_factory()
             if command != "reconcile":
+                # Preflight all new writes before any batch step can be sent.
+                for step in parent["payload"]["steps"]:
+                    if not parent.get("progress", {}).get(step["id"]):
+                        transactions.require_category_shape(step["payload"])
                 revalidate_batch(client, store, parent)
             if command != "reconcile":
                 parent.update(status="applying", stage="batch_started")

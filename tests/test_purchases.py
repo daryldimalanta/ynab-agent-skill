@@ -393,7 +393,7 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual({tuple(a) for a in candidate["allocations"]}, {("B.1",), ("C.1",)})
         self.assertEqual(len(self.server.writes()), 1)
 
-    def test_fifty_items_same_category_one_native_charge(self):
+    def test_fifty_items_multiple_categories_one_native_charge(self):
         proposal = order()
         proposal.update(order_total="50.00", card_total="50.00")
         proposal["items"] = [
@@ -402,7 +402,7 @@ class PurchaseTests(unittest.TestCase):
                 id="X" + str(i),
                 description="Fictional product " + str(i),
                 amount="1.00",
-                category="category-a",
+                category="category-a" if i % 2 == 0 else "category-b",
             )
             for i in range(50)
         ]
@@ -414,6 +414,224 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(result["purchase_status"], "settled")
         self.assertEqual(len(self.server.records[txid]["subtransactions"]), 50)
         self.assertEqual([c[0] for c in self.server.writes()], ["POST", "PUT"])
+
+    @staticmethod
+    def same_category_order():
+        proposal = order()
+        for item in proposal["items"]:
+            item.update(category="category-a", description=item["id"], delivery="")
+        return proposal
+
+    def test_same_category_draft_payload_has_direct_category(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        draft = self.draft(proposal)
+        payload = draft["payload"]["steps"][0]["payload"]
+        self.assertEqual(payload["category_id"], "category-a")
+        self.assertNotIn("subtransactions", payload)
+        self.assertEqual(payload["amount"], -96000)
+        self.assertIn('Items: [["A"', payload["memo"])
+        self.assertEqual(self.server.writes(), [])
+
+    def test_same_category_multiple_items_regular_parent_and_native_finalization(self):
+        proposal = self.same_category_order()
+        # Optional keys must be omitted rather than supplied as empty strings.
+        for item in proposal["items"]:
+            item.pop("delivery")
+        record = self.open(proposal)
+        txid = record["pending"]["id"]
+        pending = self.server.records[txid]
+        self.assertEqual(pending["category_id"], "category-a")
+        self.assertEqual(pending["subtransactions"], [])
+        self.assertEqual(pending["amount"], -96000)
+        self.assertIn('Items: [["A",[1],["24"],"A","observed"]', pending["memo"])
+        self.assertNotIn("see splits", pending["memo"])
+        self.server.records[txid].update(cleared="cleared", import_id="synthetic-native")
+        result = self.apply(self.correction(record, [(txid, ["A.1", "B.1", "C.1"])]))
+        self.assertEqual(result["purchase_status"], "settled")
+        self.assertEqual(self.server.records[txid]["subtransactions"], [])
+        self.assertIn('Items: [["A"', self.server.records[txid]["memo"])
+        self.assertEqual(set(self.server.writes()[-1][2]["transaction"]), {"memo"})
+
+    def test_same_category_partial_capture_remainder_and_fresh_host_recovery(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        record = self.open(proposal)
+        actual = self.server.actual(60000)
+        result = self.apply(self.correction(record, [(actual, ["A.1", "B.1"])]))
+        current = self.server.records[actual]
+        self.assertEqual(current["category_id"], "category-a")
+        self.assertEqual(current["subtransactions"], [])
+        self.assertEqual(current["amount"], -60000)
+        self.assertEqual(current["import_id"], "synthetic-bank-posted-a")
+        pending = self.server.records[result["pending_transaction_id"]]
+        self.assertEqual(pending["category_id"], "category-a")
+        self.assertEqual(pending["subtransactions"], [])
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            fresh = StateStore(Path(directory))
+            fresh.save_config(self.store.load_config())
+            recovered = purchases.recover(
+                self.client, fresh, pending["id"], "account-a", until="2001-04-01"
+            )
+            self.assertEqual(recovered["remaining"], ["C.1"])
+            self.assertEqual(recovered["actuals"][0]["units"], ["A.1", "B.1"])
+            self.assertEqual(
+                {k: u["amount"] for k, u in recovered["model"]["units"].items()},
+                {"A.1": 24000, "B.1": 36000, "C.1": 36000},
+            )
+
+    def test_same_category_multi_item_pending_recovery_and_adoption(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        record = self.open(proposal)
+        pending = record["pending"]["id"]
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            fresh = StateStore(Path(directory))
+            fresh.save_config(self.store.load_config())
+            recovered = purchases.recover(
+                self.client, fresh, pending, "account-a", until="2001-04-01"
+            )
+            self.assertEqual(set(recovered["remaining"]), {"A.1", "B.1", "C.1"})
+            draft = purchases.draft_adopt(
+                self.client,
+                fresh,
+                pending,
+                "account-a",
+                "Fictional fresh evidence confirms all item allocations",
+                until="2001-04-01",
+            )
+            result = workflow.execute(
+                fresh,
+                draft["id"],
+                client_factory=lambda: self.client,
+                confirm=draft["id"],
+                confirm_adopt=pending,
+            )
+            self.assertEqual(result["stage"], "verified_adoption")
+            self.assertEqual(len(self.server.writes()), 1)
+
+    def test_same_category_memo_overflow_blocks_instead_of_creating_splits(self):
+        proposal = order()
+        proposal.update(order_total="50.00", card_total="50.00")
+        proposal["items"] = [
+            dict(proposal["items"][0], id="X" + str(i), amount="1.00", category="category-a")
+            for i in range(50)
+        ]
+        with self.assertRaisesRegex(CliError, "500"):
+            self.draft(proposal)
+        self.assertEqual(self.server.writes(), [])
+        self.assertEqual(self.store.list_drafts(), [])
+
+    def test_same_category_unexpected_split_readback_stops_batch(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        draft = self.draft(proposal)
+
+        def corrupt(method, path, result):
+            if method == "POST":
+                self.server.set_rows(
+                    result["transaction"],
+                    [{"category_id": "category-a", "amount": -96000, "memo": "Unexpected row"}],
+                )
+
+        self.server.after_write = corrupt
+        with self.assertRaisesRegex(CliError, "did not verify"):
+            self.apply(draft)
+        self.assertEqual(len(self.server.writes()), 1)
+        self.assertEqual(self.store.load_draft(draft["id"])["status"], "uncertain")
+
+    def test_multiple_categories_become_regular_when_remainder_shares_one_category(self):
+        proposal = order()
+        proposal["items"][1]["category"] = "category-c"
+        for item in proposal["items"]:
+            item.update(description=item["id"])
+            item.pop("delivery")
+        record = self.open(proposal)
+        result = self.apply(self.correction(record, [(self.server.actual(24000), ["A.1"])]))
+        pending = self.server.records[result["pending_transaction_id"]]
+        self.assertEqual(pending["amount"], -72000)
+        self.assertEqual(pending["category_id"], "category-c")
+        self.assertEqual(pending["subtransactions"], [])
+        self.assertIn('Items: [["B"', pending["memo"])
+
+    def test_compact_item_parser_rejects_malformed_and_nonconserving_context(self):
+        good = 'Items: [["A",[1],["24"],"Fictional A","observed"],["B",[1],["36"],"Fictional B","observed"]]'
+        decoded = memos.parse_items(good, -60000, "category-a", decimal_digits=2)
+        self.assertEqual([u["id"] for u in decoded], ["A.1", "B.1"])
+        for bad in (
+            good.replace('"36"', '"35"'),
+            good.replace('"B"', '"A"'),
+            good.replace("[1]", "[true]", 1),
+            good.replace('"24"', "24", 1),
+            good + "\nItem: A",
+            "Items: []",
+            "Items: null",
+        ):
+            with self.subTest(memo=bad), self.assertRaises(CliError):
+                memos.parse_items(bad, -60000, "category-a", decimal_digits=2)
+
+    def test_compact_items_keep_quantities_and_optional_context(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        proposal["items"] = proposal["items"][:2]
+        proposal.update(order_total="60.00", card_total="60.00")
+        proposal["items"][0].update(
+            quantity=2, unit_amounts=["12.00", "12.00"], memo="Purpose", shipment="S", delivery="D"
+        )
+        record = self.open(proposal)
+        pending = self.server.records[record["pending"]["id"]]
+        units = memos.parse_items(pending["memo"], -60000, "category-a", decimal_digits=2)
+        self.assertEqual([u["id"] for u in units], ["A.1", "A.2", "B.1"])
+        self.assertEqual([u["amount"] for u in units], [12000, 12000, 36000])
+        for unit in units[:2]:
+            self.assertEqual(
+                (unit["memo"], unit["shipment"], unit["delivery"]), ("Purpose", "S", "D")
+            )
+
+    def test_legacy_pending_same_category_purchase_split_requires_fresh_batch(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+
+        def old_payload(model, selected):
+            return {"category_id": None, "subtransactions": memos.split_rows(model, selected)}
+
+        with patch.object(memos, "allocation_payload", side_effect=old_payload):
+            draft = self.draft(proposal)
+        with self.assertRaisesRegex(CliError, "fresh regular"):
+            self.apply(draft)
+        self.assertEqual(self.server.writes(), [])
+
+    def test_legacy_posted_same_category_split_is_preserved_during_native_finalization(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        record = self.open(proposal)
+        txid = record["pending"]["id"]
+        model = record["model"]
+        self.server.set_rows(
+            self.server.records[txid], memos.split_rows(model, record["remaining"])
+        )
+        self.server.records[txid]["memo"] = (
+            self.server.records[txid]["memo"].split("\nItems:")[0]
+            + "\nItems: see splits; covered items: linked actual records"
+        )
+        record["pending"]["snapshot"] = copy.deepcopy(self.server.records[txid])
+        from budget_tools import deletion
+
+        record["pending"]["fingerprint"] = deletion.fingerprint(self.server.records[txid])
+        self.store.save_purchase(record)
+        self.server.records[txid].update(cleared="cleared", import_id="synthetic-legacy-native")
+        before = copy.deepcopy(self.server.records[txid]["subtransactions"])
+        result = self.apply(self.correction(record, [(txid, list(record["remaining"]))]))
+        self.assertEqual(result["purchase_status"], "settled")
+        self.assertEqual(self.server.records[txid]["subtransactions"], before)
+        self.assertEqual(set(self.server.writes()[-1][2]["transaction"]), {"memo"})
 
     def test_quantities_components_and_no_invented_unit_rounding(self):
         proposal = order()

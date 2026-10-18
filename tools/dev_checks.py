@@ -15,6 +15,8 @@ FORMATTED = (
     "budget_tools/purchase_memos.py",
     "budget_tools/purchase_workflow.py",
     "tests/test_purchases.py",
+    "tests/test_single_category.py",
+    "validation/audit_single_category_checks.py",
     "validation/audit_purchase_checks.py",
     "tools/runtime.py",
     "tools/run.py",

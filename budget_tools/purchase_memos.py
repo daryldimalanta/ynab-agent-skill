@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 from typing import Any
 
 from budget_tools.errors import CliError
@@ -73,8 +74,8 @@ def parent_memo(
         ]
         if replaces:
             lines.append(f"Replaces: {replaces}")
-        if len({units[k]["item_id"] for k in remaining}) == 1:
-            lines.append(row_memo([units[k] for k in remaining]))
+        if len({units[k]["category_id"] for k in remaining}) == 1:
+            lines.append(item_memo(model, remaining))
         else:
             lines.append("Items: see splits; covered items: linked actual records")
     if model.get("automation_marker"):
@@ -84,7 +85,7 @@ def parent_memo(
     return rendered
 
 
-def allocation_payload(model: dict[str, Any], selected: list[str]) -> dict[str, Any]:
+def item_groups(model: dict[str, Any], selected: list[str]) -> list[list[dict[str, Any]]]:
     if (
         not selected
         or len(selected) != len(set(selected))
@@ -94,19 +95,56 @@ def allocation_payload(model: dict[str, Any], selected: list[str]) -> dict[str, 
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for key in selected:
         groups[model["units"][key]["item_id"]].append(model["units"][key])
-    rows = []
-    for group in groups.values():
-        group.sort(key=lambda u: u["position"])
-        rows.append(
-            {
-                "amount": -sum(u["amount"] for u in group),
-                "category_id": group[0]["category_id"],
-                "memo": row_memo(group),
-            }
-        )
-    if len(rows) == 1:
-        return {"category_id": rows[0]["category_id"]}
-    return {"category_id": None, "subtransactions": rows}
+    return [sorted(group, key=lambda u: u["position"]) for group in groups.values()]
+
+
+def item_memo(model: dict[str, Any], selected: list[str]) -> str:
+    """Keep complete same-category item context in one bounded parent memo.
+
+    Items arrays contain item ID, positions, decimal amounts, description,
+    allocation basis, and optional memo/shipment/delivery (trailing empty fields
+    omitted). This is recovery data, never authorization.
+    """
+    groups = item_groups(model, selected)
+    if len(groups) == 1:
+        return row_memo(groups[0])  # Preserve the existing single-item format.
+    records = []
+    for group in groups:
+        first = group[0]
+        record = [
+            first["item_id"],
+            [u["position"] for u in group],
+            [_money(u["amount"]) for u in group],
+            first["description"],
+            first["allocation_basis"],
+            first.get("memo", ""),
+            first.get("shipment", ""),
+            first.get("delivery", ""),
+        ]
+        while len(record) > 5 and record[-1] == "":
+            record.pop()
+        records.append(record)
+    return bounded("Items: " + json.dumps(records, ensure_ascii=False, separators=(",", ":")))
+
+
+def split_rows(model: dict[str, Any], selected: list[str]) -> list[dict[str, Any]]:
+    """Per-item rows, also used to recognize unchanged legacy posted splits."""
+    return [
+        {
+            "amount": -sum(u["amount"] for u in group),
+            "category_id": group[0]["category_id"],
+            "memo": row_memo(group),
+        }
+        for group in item_groups(model, selected)
+    ]
+
+
+def allocation_payload(model: dict[str, Any], selected: list[str]) -> dict[str, Any]:
+    groups = item_groups(model, selected)
+    categories = {unit["category_id"] for group in groups for unit in group}
+    if len(categories) == 1:
+        return {"category_id": next(iter(categories))}
+    return {"category_id": None, "subtransactions": split_rows(model, selected)}
 
 
 def pending_payload(
@@ -126,7 +164,12 @@ def pending_payload(
 
 
 def actual_memo(
-    model: dict[str, Any], selected: list[str], current: str | None, *, native: bool
+    model: dict[str, Any],
+    selected: list[str],
+    current: str | None,
+    *,
+    native: bool,
+    split: bool = False,
 ) -> str:
     marker = "Purchase: " + model["id"]
     if not native and current and marker in current:
@@ -141,8 +184,9 @@ def actual_memo(
                 "Existing purchase-linked memo is incomplete/inconsistent; review its exact replacement"
             )
         if (
-            len({model["units"][k]["item_id"] for k in selected}) == 1
-            and row_memo([model["units"][k] for k in selected]) not in current
+            not split
+            and len({model["units"][k]["category_id"] for k in selected}) == 1
+            and item_memo(model, selected) not in current
         ):
             raise CliError(
                 "Existing charge lacks complete covered-item memo context; order evidence/manual memo review required"
@@ -150,8 +194,8 @@ def actual_memo(
         return bounded(current)
     model_without_marker = dict(model, automation_marker="")
     lines = [parent_memo(model_without_marker, [], generation=0, pending=False)]
-    if len({model["units"][k]["item_id"] for k in selected}) == 1:
-        lines.append(row_memo([model["units"][k] for k in selected]))
+    if not split and len({model["units"][k]["category_id"] for k in selected}) == 1:
+        lines.append(item_memo(model, selected))
     if current and not native:
         marker_suffix = model.get("automation_marker")
         original_context = current
@@ -219,6 +263,77 @@ def parse_row(
             for p, a in zip(positions, amounts)
         ]
     except (KeyError, ValueError, TypeError) as exc:
+        raise CliError(
+            "Incomplete or malformed item memo; original order evidence required"
+        ) from exc
+
+
+def parse_items(
+    memo: str, amount: int, category_id: str, *, decimal_digits: int
+) -> list[dict[str, Any]]:
+    """Read new compact multi-item parents or the original single-item format."""
+    data = fields(memo)
+    if "Items" not in data:
+        return parse_row(memo, amount, category_id, decimal_digits=decimal_digits)
+    try:
+        if "Item" in data:
+            raise ValueError("Conflicting recovery layouts")
+        records = json.loads(data["Items"])
+        if not isinstance(records, list) or not records:
+            raise ValueError("Missing item records")
+        result = []
+        seen = set()
+        for record in records:
+            if not isinstance(record, list) or not 5 <= len(record) <= 8:
+                raise ValueError("Invalid item record")
+            item, positions, amounts, description, basis, *optional = record
+            if (
+                not isinstance(item, str)
+                or item in seen
+                or not isinstance(positions, list)
+                or not positions
+                or any(type(p) is not int for p in positions)
+                or not isinstance(amounts, list)
+                or not amounts
+                or any(not isinstance(a, str) for a in amounts)
+                or any(
+                    not isinstance(v, str) or not v or not v.isprintable()
+                    for v in (description, basis)
+                )
+                or any(not isinstance(v, str) or (v and not v.isprintable()) for v in optional)
+            ):
+                raise ValueError("Malformed item fields")
+            seen.add(item)
+            values = [
+                decimal_to_milliunits(
+                    a, field="memo amount", decimal_digits=decimal_digits, positive=True
+                )
+                for a in amounts
+            ]
+            extra = dict(zip(("memo", "shipment", "delivery"), optional))
+            # Reuse the strict original unit decoder and its conservation checks.
+            unit_rows = [
+                {
+                    "item_id": item,
+                    "position": p,
+                    "amount": a,
+                    "description": description,
+                    "allocation_basis": basis,
+                    **extra,
+                }
+                for p, a in zip(positions, values)
+            ]
+            if len(positions) != len(values) or not unit_rows:
+                raise ValueError("Item positions/amounts differ")
+            result.extend(
+                parse_row(
+                    row_memo(unit_rows), -sum(values), category_id, decimal_digits=decimal_digits
+                )
+            )
+        if sum(u["amount"] for u in result) != -amount:
+            raise ValueError("Item amounts do not conserve transaction total")
+        return result
+    except (ValueError, TypeError, KeyError) as exc:
         raise CliError(
             "Incomplete or malformed item memo; original order evidence required"
         ) from exc

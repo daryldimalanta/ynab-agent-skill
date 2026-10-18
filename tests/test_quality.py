@@ -41,8 +41,9 @@ class QualityTests(unittest.TestCase):
 
     def test_full_gate_requires_purchase_fault_runner(self):
         self.assertIn(('validation.audit_purchase_checks', 8), quality.MUTATIONS)
+        self.assertIn(('validation.audit_single_category_checks', 5), quality.MUTATIONS)
         completed = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}
-        report = {'source_digest': 'new', 'status': 'passed', 'mode': 'full', 'checks': [completed] * 7}
+        report = {'source_digest': 'new', 'status': 'passed', 'mode': 'full', 'checks': [completed] * (2 + len(quality.MUTATIONS))}
         self.assertFalse(quality.current(report, 'new', 'full'))
         report['checks'].append(completed)
         self.assertTrue(quality.current(report, 'new', 'full'))

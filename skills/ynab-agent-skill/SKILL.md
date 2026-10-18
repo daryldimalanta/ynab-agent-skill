@@ -103,8 +103,11 @@ Multiple tenders are currently blocked: do not omit a known payment to make the 
 
 For the exact JSON field layout, read [the proposal reference](references/proposal.md) when preparing a proposal.
 
+Requires CLI 0.10.0 for regular receipt categorization. Count distinct resolved category IDs, not items or allocation rows: exactly one category uses a regular transaction; two or more use a split. Multiple receipt items, tax, discounts or tip details alone do not require splitting. Preserve all receipt evidence in the private proposal; compose and review the complete final parent memo for regular transactions using [memo guidance](references/memos.md).
+
 Run `transactions assess-receipt TRANSACTION_ID --proposal PATH` first. Follow its route:
 
+- `draft_categorization_available`: create `transactions draft-receipt-categorize ...`; it keeps the full amount in the one category without split rows.
 - `draft_split_available`: create `transactions draft-receipt-split ...`.
 - `existing_split_matches`: when approval is requested, create `transactions draft-receipt-approval ...`.
 - `manual_split_correction_required`: show the exact requested versus current lines. Existing split lines must be corrected in YNAB, then re-read and reassessed.
@@ -114,7 +117,7 @@ Pending bank transactions excluded from the API cannot be processed. A receipt w
 
 ## Explicitly requested new transactions
 
-Only if the user specifically requests creation, use `transactions draft-receipt-create --account ACCOUNT --payee PAYEE --date YYYY-MM-DD --outflow AMOUNT --proposal PATH` (or `--inflow` for a refund). Resolve the existing non-transfer payee exactly.
+Only if the user specifically requests creation, use `transactions draft-receipt-create --account ACCOUNT --payee PAYEE --date YYYY-MM-DD --outflow AMOUNT --proposal PATH` (or `--inflow` for a refund). One distinct category creates a regular transaction; multiple categories create a split. Resolve the existing non-transfer payee exactly.
 
 If the requested payee does not exist, ask whether the user wants to create it, showing the exact proposed name. Wait for their answer; a request to add a transaction alone does not authorize a new payee. If they already explicitly agreed to create that exact payee in this conversation, use that answer without asking again. If they decline, leave it uncreated and ask for an existing payee or stop the entry. Do not substitute a similar merchant or treat ambiguous matches as missing.
 
@@ -145,9 +148,9 @@ All writes remain draft-first. Present the concrete draft's transaction, receipt
 drafts apply DRAFT_ID --confirm DRAFT_ID
 ```
 
-Receipt split application saves categorization while unapproved, reads it back, verifies transaction identity, merchant, account, date, total, cleared/deletion/transfer/import state, parent memo, and every split, then separately approves and verifies the final state. A mismatch blocks approval. An approval failure does not repeat conversion or creation.
+Receipt application saves regular or split categorization while unapproved, reads it back, verifies transaction identity, merchant, account, date, total, cleared/deletion/transfer/import state, parent memo, the direct category and absence of split rows for a regular transaction, or every split row, then separately approves and verifies the final state. A mismatch blocks approval. An approval failure does not repeat conversion or creation.
 
-Use `drafts reconcile DRAFT_ID` after an uncertain or interrupted write. It only reads current API state. Recovery applies to conversions, new creations, and approvals of existing splits. If categorization is correct but approval is pending, present that state and use `drafts resume DRAFT_ID --confirm DRAFT_ID` only after the existing draft remains authorized. Never blindly retry an uncertain creation or conversion. A lost creation response without a known ID requires independent evidence; never guess the ID from the amount alone.
+Use `drafts reconcile DRAFT_ID` after an uncertain or interrupted write. It only reads current API state. Recovery applies to regular categorization, conversions, new creations, and approvals of existing splits. Older pending receipt/purchase drafts that would create a single-category split require a fresh regular draft and review. Reconcile an uncertain older write against its original sealed payload before considering any replacement; existing approval-only drafts and approval-only resume never rewrite its categorization. Existing posted splits are not automatically collapsed. If categorization is correct but approval is pending, present that state and use `drafts resume DRAFT_ID --confirm DRAFT_ID` only after the existing draft remains authorized. Never blindly retry an uncertain creation or conversion. A lost creation response without a known ID requires independent evidence; never guess the ID from the amount alone.
 
 Apply and resume both enforce the 24-hour expiry. Reviewed content is sealed; changes require a new reviewed draft. Older unsealed drafts cannot be applied, but do not automatically replace an uncertain creation. Local locks coordinate ynab-agent-skill callers, but another YNAB client can still change a transaction after its final read. Do not expose the private audit wholesale.
 

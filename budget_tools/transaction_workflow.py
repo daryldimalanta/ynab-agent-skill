@@ -277,6 +277,18 @@ def _check_draft_age(draft: dict[str, Any]) -> None:
         raise CliError("Draft creation time is in the future; create a fresh draft")
 
 
+def require_category_shape(payload: dict[str, Any]) -> None:
+    """Reject obsolete pending split intent without rewriting its sealed payload.
+
+    Reconciliation and approval-only resume retain the originally reviewed shape.
+    """
+    rows = payload.get("subtransactions")
+    if rows and len({row.get("category_id") for row in rows}) < 2:
+        raise CliError(
+            "Single-category split draft requires a fresh regular transaction draft and review"
+        )
+
+
 def _apply_draft_locked(
     draft: dict[str, Any], store: StateStore, client: YnabClient
 ) -> dict[str, Any]:
@@ -286,6 +298,11 @@ def _apply_draft_locked(
     the draft lock plus the transaction lock when a target ID is known.
     """
     _check_draft_age(draft)
+    if (
+        draft.get("workflow") in {"receipt_split", "purchase_step"}
+        and draft["operation"] != "receipt_approval"
+    ):
+        require_category_shape(draft["payload"])
     plan_id = draft["plan_id"]
 
     def revalidate() -> None:
@@ -301,7 +318,12 @@ def _apply_draft_locked(
             deletion.revalidate_restoration(client, store, draft)
         if draft["operation"] == "delete":
             deletion.revalidate(client, store, draft)
-        if draft["operation"] in {"update", "receipt_split", "receipt_approval"}:
+        if draft["operation"] in {
+            "update",
+            "receipt_split",
+            "receipt_categorize",
+            "receipt_approval",
+        }:
             if not isinstance(draft.get("before_invariants"), dict):
                 raise CliError("Legacy draft lacks verification invariants; create a fresh draft")
             before = client.get_transaction(plan_id, draft["transaction_id"])
@@ -311,7 +333,9 @@ def _apply_draft_locked(
                 raise CliError(
                     "The transaction changed after this draft was created; create a fresh draft"
                 )
-            if draft["operation"] == "receipt_split" and before.get("subtransactions"):
+            if draft["operation"] in {"receipt_split", "receipt_categorize"} and before.get(
+                "subtransactions"
+            ):
                 raise CliError("The transaction became a split after this draft was created")
 
     revalidate()
@@ -338,7 +362,7 @@ def _apply_draft_locked(
         with _write_guard(client, revalidate, before_send, rate_limited):
             if draft["operation"] in {"create", "receipt_create"}:
                 response = client.create_transaction(plan_id, draft["payload"])
-            elif draft["operation"] in {"update", "receipt_split"}:
+            elif draft["operation"] in {"update", "receipt_split", "receipt_categorize"}:
                 response = client.update_transaction(
                     plan_id, draft["transaction_id"], draft["payload"]
                 )
@@ -380,7 +404,7 @@ def _apply_draft_locked(
 
     saved = _extract_saved_transaction(response)
     if saved is None:
-        if draft["operation"] in {"update", "receipt_split"}:
+        if draft["operation"] in {"update", "receipt_split", "receipt_categorize"}:
             draft["status"] = "verification_pending"
             draft["stage"] = "write_acknowledged"
         else:
@@ -422,7 +446,7 @@ def _apply_draft_locked(
         draft["apply_finished_at"] = store.now()
         store.save_draft(draft)
         raise
-    if draft["operation"] in {"receipt_split", "receipt_create"}:
+    if draft["operation"] in {"receipt_split", "receipt_categorize", "receipt_create"}:
         return _finish_receipt_categorization(draft, saved, store, client)
     return _finish_verification(draft, saved, store)
 
@@ -463,7 +487,12 @@ def _reconcile_draft_locked(
             )
         return deletion.finish(draft, check, store)
     saved = client.get_transaction(draft["plan_id"], transaction_id)
-    if draft.get("operation") in {"receipt_split", "receipt_approval", "receipt_create"}:
+    if draft.get("operation") in {
+        "receipt_split",
+        "receipt_categorize",
+        "receipt_approval",
+        "receipt_create",
+    }:
         categorization = _receipt_verification(draft, saved, approved=None)
         draft["categorization_verification"] = categorization
         if not categorization["verified"]:
@@ -519,6 +548,7 @@ def execute(
             "update",
             "receipt_create",
             "receipt_split",
+            "receipt_categorize",
             "receipt_approval",
         }:
             raise CliError("Not a supported transaction draft")
@@ -533,6 +563,7 @@ def execute(
             "delete",
             "update",
             "receipt_split",
+            "receipt_categorize",
             "receipt_approval",
             "receipt_create",
         } and draft.get("transaction_id"):
@@ -544,6 +575,7 @@ def execute(
             if command == "resume":
                 if draft.get("operation") not in {
                     "receipt_split",
+                    "receipt_categorize",
                     "receipt_approval",
                     "receipt_create",
                 }:

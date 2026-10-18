@@ -73,3 +73,5 @@ tests/test_purchases.py
 validation/audit_purchase_checks.py
 skills/ynab-agent-skill/references/purchases.md
 validation/PURCHASE_ACCEPTANCE_CASES.md
+tests/test_single_category.py
+validation/audit_single_category_checks.py

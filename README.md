@@ -6,7 +6,7 @@ An unofficial YNAB agent skill backed by a local API wrapper for reviewing month
 
 **Use at your own risk.** This project is not affiliated with, endorsed, or officially supported by YNAB or OpenAI. Use of this OAuth App could introduce problems with your budget that YNAB official support channels will not be able to troubleshoot or fix. The software is provided "as is", without warranty of any kind. Please review all automated proposals carefully before authorizing any writes to your budget.
 
-The current version supports exact transaction discovery, full single-record and bulk split reads (including posted recurring entries), receipt allocation validation, conversion of an unapproved unsplit transaction into category splits, explicitly requested new split transactions with confirmed missing payees, readback verification, guarded approval, and automatic persistent rate-limit handling. `--version` derives from `budget_tools/__init__.py`.
+The current version supports exact transaction discovery, full single-record and bulk split reads (including posted recurring entries), receipt allocation validation, regular receipt categorization for one distinct category or conversion into splits for multiple categories, explicitly requested new regular or split transactions with confirmed missing payees, readback verification, guarded approval, and automatic persistent rate-limit handling. `--version` derives from `budget_tools/__init__.py`.
 
 Offline regression results are recorded in [VALIDATION.md](VALIDATION.md). Receipt interpretation acceptance and a controlled live pilot remain pending. Python tests of authored proposals do not evaluate receipt images or an agent's interpretation.
 
@@ -59,6 +59,14 @@ ynab-agent-skill --version
 The `export` applies to the current shell. To use another shell or agent environment, add this checkout's absolute `bin` directory to that environment's PATH, or invoke the quoted absolute executable path. Keep the launcher beside the package; copying the launcher alone will not install the application. Help and version do not read credentials or private application state.
 
 Memo conventions are described in [memo guidance](skills/ynab-agent-skill/references/memos.md). Personal defaults may be kept in `references/local-preferences.md` inside the installed skill, owned by the user with mode `600`; keep the installed directory private. That optional file is not distributed, and its source-tree counterpart is ignored. Preference files never grant financial-write authorization.
+
+## Single-category transactions
+
+CLI 0.10.0 drafts a regular transaction whenever receipt allocations or selected purchase units resolve to one distinct category ID, regardless of item count. Multiple categories retain split rows. `transactions assess-receipt` routes single-category receipts to `transactions draft-receipt-categorize TRANSACTION_ID --proposal PATH`; explicit `draft-receipt-split` requires multiple categories. Receipt creation selects the shape automatically. Receipt evidence, approval after readback, expiry, locks and recovery remain enforced for both shapes.
+
+For regular receipts, compose the complete final parent memo for review; allocation memos remain private proposal evidence. Purchase regular entries retain complete item recovery details in a bounded parent memo, including compact multi-item records. Context that cannot fit the 500-character memo limit blocks drafting instead of adding same-category splits or truncating evidence. Only the uncovered purchase remainder must fit when earlier items are already posted.
+
+Older pending receipt or purchase drafts proposing new single-category splits require fresh review. Do not rewrite their sealed payloads. Reconcile uncertain writes against the original intent first; approval-only resume preserves an already-written categorization. Existing posted splits remain intact and may require native correction.
 
 ## Credentials and private state
 
@@ -239,7 +247,7 @@ python3 -B -m tools.quality quick
 python3 -B -m tools.quality full
 ```
 
-`quick` runs source consistency and both ordinary suites. `full` also runs all five mutation diagnostics. The runner uses synthetic temporary state and a Python guard inherited by child processes; it blocks accidental network, Keychain, existing home-file and private application-state access. Installer subprocesses are restricted to synthetic homes. This is a guard for reviewed Python tests, not an operating-system sandbox against hostile or native code. Reports go only to ignored `tmp/quality/`, with source revision/digest, interpreter/platform, commands, exit status and structured results; raw test output and private values are excluded. Confirm a saved report still matches the source with `python3 -B -m tools.quality full --check-report tmp/quality/REPORT.json`. A quick report cannot satisfy a full-report check.
+`quick` runs source consistency and both ordinary suites. `full` also runs all six mutation diagnostics. The runner uses synthetic temporary state and a Python guard inherited by child processes; it blocks accidental network, Keychain, existing home-file and private application-state access. Installer subprocesses are restricted to synthetic homes. This is a guard for reviewed Python tests, not an operating-system sandbox against hostile or native code. Reports go only to ignored `tmp/quality/`, with source revision/digest, interpreter/platform, commands, exit status and structured results; raw test output and private values are excluded. Confirm a saved report still matches the source with `python3 -B -m tools.quality full --check-report tmp/quality/REPORT.json`. A quick report cannot satisfy a full-report check.
 
 Maintain `tools/source_manifest.txt` when adding source or instruction files. Every public source directory is scanned without following links; only explicitly named generated reports and build/cache directories are excluded. Use `ynab` fenced blocks for parser-checked CLI examples in README, skill and references; placeholders are parsed as arguments, trailing `...` denotes optional additional flags, and unknown commands or malformed quoting fail the check. Examples are never executed. The checker verifies the installer allowlist, canonical version, standalone license, discovery metadata, selected CLI shapes and current-document file links. It does not validate every prose claim or replace model interpretation evaluations. Historical reports are excluded from the source digest.
 
@@ -253,6 +261,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_new_payee_checks
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_transaction_read_checks
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_budget_planning_checks
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_purchase_checks
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_single_category_checks
 ```
 
 Fixtures are synthetic. Both test directories must be run. The general mutation diagnostic injects seven faults in memory; the new-payee diagnostic injects four, the transaction-read diagnostic injects ten, and the budget-planning diagnostic injects seven, and the purchase diagnostic injects eight (36 faults total). All require a passing unmodified control and exit nonzero for missed faults or test errors. Assertion failures from an exercised fault are detection evidence, not normal regressions; loader/fixture errors do not count. The [receipt acceptance checklist](validation/RECEIPT_ACCEPTANCE_CASES.md) and [budget acceptance checklist](validation/BUDGET_ACCEPTANCE_CASES.md) and [online purchase acceptance checklist](validation/PURCHASE_ACCEPTANCE_CASES.md) are separate from automated tests. No live integration test is run automatically.
@@ -267,7 +276,7 @@ An optional wheel packages the CLI and `budget_tools` only; the skill still uses
 
 ```sh
 uv build --wheel --out-dir /private/tmp/ynab-public-wheel
-.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.9.0-py3-none-any.whl
+.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.10.0-py3-none-any.whl
 ```
 
 Replace the filename with the version reported by the build. `pyproject.toml` derives it from `budget_tools/__init__.py`. The checker rejects extra/missing files and requires exact package source bytes, license, metadata and both command aliases. Private state, preferences, tests, handoffs, receipts and host installations are excluded. Installing a wheel into a separate virtual environment does not migrate credentials, state, host preferences or executable locations. Inspect the exact artifact again after source changes; no build command publishes it. Only macOS behavior has been verified even though Python wheel metadata uses a generic platform tag.

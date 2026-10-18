@@ -208,7 +208,6 @@ def validate(proposal: dict[str, Any], client: YnabClient, store: StateStore) ->
             proposal.get("automation_marker"), "automation marker", optional=True
         ),
     }
-    memos.pending_payload(model, list(units), generation=1)  # Validate all exact memo bytes now.
     return model
 
 
@@ -431,7 +430,15 @@ def draft_create(
                 raise CliError(
                     "Existing charge identity/posting/amount does not match item evidence"
                 )
-            payload = {"memo": memos.actual_memo(model, keys, current.get("memo"), native=False)}
+            payload = {
+                "memo": memos.actual_memo(
+                    model,
+                    keys,
+                    current.get("memo"),
+                    native=False,
+                    split=bool(current.get("subtransactions")),
+                )
+            }
             if current.get("subtransactions"):
                 if not allocation_matches(model, keys, current):
                     raise CliError(
@@ -495,9 +502,13 @@ def allocation_matches(model: dict[str, Any], selected: list[str], current: dict
         return _canonical_subtransactions(
             expected["subtransactions"]
         ) == _canonical_subtransactions(current.get("subtransactions"))
-    return (
-        not current.get("subtransactions") and current.get("category_id") == expected["category_id"]
-    )
+    if current.get("subtransactions"):
+        # Existing posted split rows are immutable. Recognize exact older rows
+        # without using their representation for any newly drafted transaction.
+        return _canonical_subtransactions(
+            memos.split_rows(model, selected)
+        ) == _canonical_subtransactions(current["subtransactions"])
+    return bool(current.get("category_id") == expected["category_id"])
 
 
 def require_actual(current: dict[str, Any], transaction_id: str, model: dict[str, Any]) -> None:
@@ -640,7 +651,13 @@ def draft_reconcile(
                     raise CliError("Matched estimate memo was modified; review native correction")
                 native = True
             payload = {
-                "memo": memos.actual_memo(model, keys, current.get("memo"), native=is_native)
+                "memo": memos.actual_memo(
+                    model,
+                    keys,
+                    current.get("memo"),
+                    native=is_native,
+                    split=bool(current.get("subtransactions")),
+                )
             }
             if current.get("subtransactions"):
                 if not allocation_matches(model, keys, current):
@@ -881,7 +898,7 @@ def recover(
                         )
                     )
             return result
-        return memos.parse_row(
+        return memos.parse_items(
             tx.get("memo") or "",
             tx["amount"],
             tx["category_id"],
@@ -1168,7 +1185,11 @@ def draft_resume(
                             model,
                             {
                                 "memo": memos.actual_memo(
-                                    model, keys, current.get("memo"), native=True
+                                    model,
+                                    keys,
+                                    current.get("memo"),
+                                    native=True,
+                                    split=bool(current.get("subtransactions")),
                                 )
                             },
                             current,
@@ -1209,7 +1230,11 @@ def draft_resume(
                         )
                     payload = {
                         "memo": memos.actual_memo(
-                            model, mapping["units"], current.get("memo"), native=native_memo
+                            model,
+                            mapping["units"],
+                            current.get("memo"),
+                            native=native_memo,
+                            split=bool(current.get("subtransactions")),
                         )
                     }
                     if current.get("subtransactions"):
@@ -1311,7 +1336,11 @@ def draft_finalize(
                 model,
                 {
                     "memo": memos.actual_memo(
-                        model, recovered["remaining"], current["memo"], native=True
+                        model,
+                        recovered["remaining"],
+                        current["memo"],
+                        native=True,
+                        split=bool(current.get("subtransactions")),
                     )
                 },
                 current,

@@ -17,7 +17,7 @@ from tools.install_skill import LocalPaths
 MUTATIONS = (
     ('validation.audit_mutation_checks', 7), ('validation.audit_new_payee_checks', 4),
     ('validation.audit_transaction_read_checks', 10), ('validation.audit_budget_planning_checks', 7),
-    ('validation.audit_purchase_checks', 8),
+    ('validation.audit_purchase_checks', 8), ('validation.audit_single_category_checks', 5),
 )
 
 
