@@ -407,9 +407,11 @@ def execute(
             active_record(store, parent)
             client = client_factory()
             if command != "reconcile":
-                # Preflight all new writes before any batch step can be sent.
+                # Preflight new writes, not read-only snapshots of legacy splits.
                 for step in parent["payload"]["steps"]:
-                    if not parent.get("progress", {}).get(step["id"]):
+                    if step["operation"] in {"create", "update"} and not parent.get(
+                        "progress", {}
+                    ).get(step["id"]):
                         transactions.require_category_shape(step["payload"])
                 revalidate_batch(client, store, parent)
             if command != "reconcile":

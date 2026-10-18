@@ -633,6 +633,61 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(self.server.records[txid]["subtransactions"], before)
         self.assertEqual(set(self.server.writes()[-1][2]["transaction"]), {"memo"})
 
+    def legacy_linked_split_finalization(self):
+        proposal = self.same_category_order()
+        for item in proposal["items"]:
+            item.pop("delivery")
+        record = self.open(proposal)
+        actual = self.server.actual(60000)
+        result = self.apply(self.correction(record, [(actual, ["A.1", "B.1"])]))
+        # Reconstruct an unchanged posted record from the older split layout.
+        current = self.server.records[actual]
+        self.server.set_rows(current, memos.split_rows(record["model"], ["A.1", "B.1"]))
+        current["memo"] = memos.actual_memo(
+            record["model"], ["A.1", "B.1"], None, native=True, split=True
+        )
+        pending = result["pending_transaction_id"]
+        self.server.records[pending].update(import_id="synthetic-native", cleared="cleared")
+        temporary = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.addCleanup(temporary.cleanup)
+        fresh = StateStore(Path(temporary.name))
+        fresh.save_config(self.store.load_config())
+        draft = purchases.draft_finalize(
+            self.client,
+            fresh,
+            pending,
+            "account-a",
+            "Fictional order evidence confirms legacy coverage and native remainder",
+            until="2001-04-01",
+        )
+        self.assertEqual(draft["payload"]["steps"][0]["operation"], "observe")
+        return fresh, draft, actual, pending
+
+    def test_fresh_host_finalization_observes_legacy_same_category_split_without_rewriting(self):
+        fresh, draft, actual, pending = self.legacy_linked_split_finalization()
+        before = copy.deepcopy(self.server.records[actual])
+        start = len(self.server.writes())
+        result = workflow.execute(
+            fresh, draft["id"], client_factory=lambda: self.client, confirm=draft["id"]
+        )
+        self.assertEqual(result["purchase_status"], "settled")
+        self.assertEqual(self.server.records[actual], before)
+        writes = self.server.writes()[start:]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][0], "PUT")
+        self.assertTrue(writes[0][1].endswith("/" + pending))
+        self.assertEqual(set(writes[0][2]["transaction"]), {"memo"})
+
+    def test_changed_legacy_observation_blocks_finalization_before_any_write(self):
+        fresh, draft, actual, _ = self.legacy_linked_split_finalization()
+        self.server.records[actual]["subtransactions"][0]["memo"] = "External change"
+        start = len(self.server.writes())
+        with self.assertRaisesRegex(CliError, "Observed purchase step changed"):
+            workflow.execute(
+                fresh, draft["id"], client_factory=lambda: self.client, confirm=draft["id"]
+            )
+        self.assertEqual(len(self.server.writes()), start)
+
     def test_quantities_components_and_no_invented_unit_rounding(self):
         proposal = order()
         proposal["items"][0].update(quantity=2, unit_amounts=["12.00", "12.00"])
