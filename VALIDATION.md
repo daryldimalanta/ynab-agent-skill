@@ -1,5 +1,11 @@
 # Validation
 
+## Online order memo compatibility — 2026-11-30 (UTC)
+
+Version **0.12.1** on base `591b2ae6aaa6d872abcee0f188611a17ce6cc489` changes the estimate heading and puts descriptions first in item memos. Two added contracts verify a single configured marker and readable rows with complete unit data, and apply a sealed legacy estimate before finalizing a native match from a fresh host while preserving its split rows. The existing heading assertion and its fault injection now target the new wording. Existing financial safety assertions remain in place.
+
+`python3 -B -m tools.quality full` exited **0** under Python **3.12.15** on Darwin **27.2.0 arm64**, with **370 core tests**, **88 safety tests**, and **71 detected faults**. The current report is `tmp/quality/20261130T082827831421Z.json` with source-manifest SHA-256 `89b9db14ccc9772a971fc6f8f2b4f0ae24f3745b8b3c3cd6734a9b69a90d247e`. Developer checks and the offline lock check passed. The wheel passed its 26-member byte comparison. The 50-file source archive passed source-byte and membership checks. No model interpretation evaluation or live financial pilot was run for this release.
+
 ## Category creation audit fixes — 2026-11-30 (UTC)
 
 Version **0.12.0** on base `e4765178cc3622593929635ea31eda6376587a29`. The audit fixes suppress server-controlled error text in CLI and new draft error fields, verify the seal on potentially unresolved attempts before deciding whether to allow a sibling write, require a valid category UUID and explicit activity flags on readback, and provide parent UUID choices for ambiguous names. Regression evidence includes a frozen base-version draft seal and apply dispatch, execution through each host's configured launcher, and separate lock order assertions for apply and reconcile.

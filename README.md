@@ -253,7 +253,7 @@ Delayed mutations revalidate the target and check draft expiry before sending. A
 
 ## Amazon and other online order charges
 
-Version 0.9.0 adds reviewed purchase estimates and reconciliation. Read the [purchase reference](skills/ynab-agent-skill/references/purchases.md) for the evidence schema, complete commands and recovery routes. The host interprets a screenshot into private item/unit allocations; one pending transaction reserves the remaining amounts in their actual categories. Its memo identifies an AI-created estimate that may post as separate charges. Delivery and shipment hints produce private hypotheses, never extra predicted YNAB entries or proof of billing.
+Version 0.9.0 adds reviewed purchase estimates and reconciliation. Read the [purchase reference](skills/ynab-agent-skill/references/purchases.md) for the evidence schema, complete commands and recovery routes. The host interprets a screenshot into private item/unit allocations; one pending transaction reserves the remaining amounts in their actual categories. Starting in 0.12.1, the parent memo says `Order may post as separate charges` and uses only the optional user-configured automation marker. Item split memos show the description first. Existing estimates stay recoverable. Delivery and shipment hints produce private hypotheses, never extra predicted YNAB entries or proof of billing.
 
 ```ynab
 ynab-agent-skill purchases preview --proposal ORDER.json
@@ -311,7 +311,7 @@ An optional wheel packages the CLI and `budget_tools` only; the skill still uses
 
 ```sh
 uv build --wheel --out-dir /private/tmp/ynab-public-wheel
-.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.12.0-py3-none-any.whl
+.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.12.1-py3-none-any.whl
 ```
 
 Replace the filename with the version reported by the build. `pyproject.toml` derives it from `budget_tools/__init__.py`. The checker rejects extra/missing files and requires exact package source bytes, license, metadata and both command aliases. Private state, preferences, tests, handoffs, receipts and host installations are excluded. Installing a wheel into a separate virtual environment does not migrate credentials, state, host preferences or executable locations. Inspect the exact artifact again after source changes; no build command publishes it. Only macOS behavior has been verified even though Python wheel metadata uses a generic platform tag.

@@ -12,7 +12,8 @@ from budget_tools.errors import CliError
 from budget_tools.receipts import decimal_to_milliunits
 from budget_tools.utils import _currency_string
 
-PENDING_HEADER = "PENDING estimate; May post as separate charges (AI Created)"
+ESTIMATE_HEADER = "Order may post as separate charges"
+ESTIMATE_HEADERS = (ESTIMATE_HEADER, "PENDING estimate; May post as separate charges (AI Created)")
 ACTUAL_HEADER = "Posted online order charge"
 
 
@@ -31,16 +32,16 @@ def bounded(value: str) -> str:
     return value
 
 
-def row_memo(units: list[dict[str, Any]]) -> str:
+def row_memo(units: list[dict[str, Any]], *, legacy: bool = False) -> str:
     first = units[0]
     amounts = [u["amount"] for u in units]
     lines = [
         f"Item: {first['item_id']}",
         "Units: " + ",".join(str(u["position"]) for u in units),
         "Amounts: " + ",".join(_money(a) for a in amounts),
-        f"Description: {first['description']}",
         f"Allocation: {first['allocation_basis']}",
     ]
+    lines.insert(3 if legacy else 0, f"Description: {first['description']}")
     for key in ("memo", "shipment", "delivery"):
         if first.get(key):
             lines.append(f"{key.capitalize()}: {first[key]}")
@@ -58,7 +59,7 @@ def parent_memo(
     units = model["units"]
     amount = sum(units[k]["amount"] for k in remaining)
     lines = [
-        PENDING_HEADER if pending else ACTUAL_HEADER,
+        ESTIMATE_HEADER if pending else ACTUAL_HEADER,
         f"Purchase: {model['id']}",
         f"Merchant: {model['merchant']}",
         f"Order: {model['order_reference']}",
@@ -98,7 +99,7 @@ def item_groups(model: dict[str, Any], selected: list[str]) -> list[list[dict[st
     return [sorted(group, key=lambda u: u["position"]) for group in groups.values()]
 
 
-def item_memo(model: dict[str, Any], selected: list[str]) -> str:
+def item_memo(model: dict[str, Any], selected: list[str], *, legacy: bool = False) -> str:
     """Keep complete same-category item context in one bounded parent memo.
 
     Items arrays contain item ID, positions, decimal amounts, description,
@@ -107,7 +108,7 @@ def item_memo(model: dict[str, Any], selected: list[str]) -> str:
     """
     groups = item_groups(model, selected)
     if len(groups) == 1:
-        return row_memo(groups[0])  # Preserve the existing single-item format.
+        return row_memo(groups[0], legacy=legacy)
     records = []
     for group in groups:
         first = group[0]
@@ -127,13 +128,15 @@ def item_memo(model: dict[str, Any], selected: list[str]) -> str:
     return bounded("Items: " + json.dumps(records, ensure_ascii=False, separators=(",", ":")))
 
 
-def split_rows(model: dict[str, Any], selected: list[str]) -> list[dict[str, Any]]:
+def split_rows(
+    model: dict[str, Any], selected: list[str], *, legacy: bool = False
+) -> list[dict[str, Any]]:
     """Per-item rows, also used to recognize unchanged legacy posted splits."""
     return [
         {
             "amount": -sum(u["amount"] for u in group),
             "category_id": group[0]["category_id"],
-            "memo": row_memo(group),
+            "memo": row_memo(group, legacy=legacy),
         }
         for group in item_groups(model, selected)
     ]
@@ -187,6 +190,7 @@ def actual_memo(
             not split
             and len({model["units"][k]["category_id"] for k in selected}) == 1
             and item_memo(model, selected) not in current
+            and item_memo(model, selected, legacy=True) not in current
         ):
             raise CliError(
                 "Existing charge lacks complete covered-item memo context; order evidence/manual memo review required"

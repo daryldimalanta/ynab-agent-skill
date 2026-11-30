@@ -306,8 +306,8 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(
             [r["amount"] for r in payload["subtransactions"]], [-24000, -36000, -36000]
         )
-        self.assertIn("AI Created", payload["memo"])
-        self.assertIn("May post as separate charges", payload["memo"])
+        self.assertEqual(payload["memo"].splitlines()[0], "Order may post as separate charges")
+        self.assertNotIn("AI Created", payload["memo"])
         self.assertNotIn("v1", payload["memo"])
         self.assertTrue(all("PENDING" not in row["memo"] for row in payload["subtransactions"]))
         result = self.apply(draft)
@@ -317,6 +317,62 @@ class PurchaseTests(unittest.TestCase):
             self.store.purchase_path(result["purchase_id"]).stat().st_mode & 0o777, 0o600
         )
         self.assertEqual(self.store.purchases_dir.stat().st_mode & 0o777, 0o700)
+
+    def test_estimate_has_one_configured_marker_and_readable_split_memos(self):
+        proposal = order()
+        proposal["automation_marker"] = "(Example Marker)"
+        payload = self.draft(proposal)["payload"]["steps"][0]["payload"]
+        parent = payload["memo"]
+        self.assertEqual(parent.splitlines()[0], "Order may post as separate charges")
+        self.assertNotIn("PENDING", parent)
+        self.assertNotIn("AI Created", parent)
+        self.assertTrue(parent.endswith("(Example Marker)"))
+        self.assertEqual(parent.count("(Example Marker)"), 1)
+        for row, item in zip(payload["subtransactions"], proposal["items"], strict=True):
+            self.assertEqual(row["memo"].splitlines()[0], f"Description: {item['description']}")
+            self.assertNotIn("(Example Marker)", row["memo"])
+            units = memos.parse_row(
+                row["memo"], row["amount"], row["category_id"], decimal_digits=2
+            )
+            self.assertEqual([unit["id"] for unit in units], [f"{item['id']}.1"])
+            self.assertEqual(sum(unit["amount"] for unit in units), -row["amount"])
+
+    def test_legacy_estimate_draft_applies_and_fresh_host_finalizes_immutable_rows(self):
+        render_row = memos.row_memo
+
+        def legacy_row(units):
+            description, *fields = render_row(units).splitlines()
+            fields.insert(3, description)
+            return "\n".join(fields)
+
+        with (
+            patch.object(
+                memos,
+                "ESTIMATE_HEADER",
+                "PENDING estimate; May post as separate charges (AI Created)",
+            ),
+            patch.object(memos, "row_memo", side_effect=lambda units, **_: legacy_row(units)),
+        ):
+            draft = self.draft()
+        result = self.apply(draft)
+        txid = result["pending_transaction_id"]
+        current = self.server.records[txid]
+        prior_rows = copy.deepcopy(current["subtransactions"])
+        self.assertTrue(prior_rows[0]["memo"].startswith("Item: A\n"))
+        current.update(import_id="fictional-native-import", cleared="cleared")
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            fresh = StateStore(Path(directory))
+            fresh.save_config(self.store.load_config())
+            finalized = purchases.draft_finalize(
+                self.client, fresh, txid, "account-a", "Fictional payment identifies all items"
+            )
+            result = workflow.execute(
+                fresh, finalized["id"], client_factory=lambda: self.client, confirm=finalized["id"]
+            )
+        self.assertEqual(result["purchase_status"], "settled")
+        self.assertEqual(self.server.records[txid]["subtransactions"], prior_rows)
+        self.assertEqual([call[0] for call in self.server.writes()], ["POST", "PUT"])
+        self.assertEqual(set(self.server.writes()[-1][2]["transaction"]), {"memo"})
 
     def test_partial_a_b_posts_create_verified_remainder_then_delete_old(self):
         record = self.open()

@@ -497,18 +497,18 @@ def draft_create(
 
 
 def allocation_matches(model: dict[str, Any], selected: list[str], current: dict[str, Any]) -> bool:
-    expected = memos.allocation_payload(model, selected)
-    if expected.get("subtransactions"):
-        return _canonical_subtransactions(
-            expected["subtransactions"]
-        ) == _canonical_subtransactions(current.get("subtransactions"))
     if current.get("subtransactions"):
-        # Existing posted split rows are immutable. Recognize exact older rows
-        # without using their representation for any newly drafted transaction.
-        return _canonical_subtransactions(
+        # Compare complete split layouts so legacy posted rows can stay immutable.
+        rows = _canonical_subtransactions(current["subtransactions"])
+        return rows == _canonical_subtransactions(
             memos.split_rows(model, selected)
-        ) == _canonical_subtransactions(current["subtransactions"])
-    return bool(current.get("category_id") == expected["category_id"])
+        ) or rows == _canonical_subtransactions(memos.split_rows(model, selected, legacy=True))
+    expected = memos.allocation_payload(model, selected)
+    return (
+        "category_id" in expected
+        and not expected.get("subtransactions")
+        and bool(current.get("category_id") == expected["category_id"])
+    )
 
 
 def require_actual(current: dict[str, Any], transaction_id: str, model: dict[str, Any]) -> None:
@@ -814,10 +814,8 @@ def recover(
     account, currency = context(client, plan, account_reference)
     pending = client.get_transaction(plan, transaction_id)
     deletion.require_eligible(pending, transaction_id, account["id"], allow_protected=True)
-    if (
-        not (pending.get("memo") or "").splitlines()
-        or (pending.get("memo") or "").splitlines()[0] != memos.PENDING_HEADER
-    ):
+    memo_lines = (pending.get("memo") or "").splitlines()
+    if not memo_lines or memo_lines[0] not in memos.ESTIMATE_HEADERS:
         raise CliError(
             "Not a supported complete purchase estimate memo; supply original order evidence"
         )
@@ -1221,7 +1219,7 @@ def draft_resume(
                         )
                     native_memo = new_proposal.get("native", False) and (
                         current.get("memo") or ""
-                    ).startswith(memos.PENDING_HEADER)
+                    ).startswith(memos.ESTIMATE_HEADERS)
                     if native_memo and current.get("memo") != new_proposal["old_pending"][
                         "snapshot"
                     ].get("memo"):

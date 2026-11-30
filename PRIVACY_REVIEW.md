@@ -10,6 +10,10 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Scoped online order memo review — 2026-11-30 (UTC)
+
+Reviewed the changed source and tests and scanned the tracked tree, reachable main-branch blobs, and generated wheel and source archive for selected private-data indicators. The change uses fictional fixture data and a generic separate-charge notice. It does not embed a household memo marker, purchase history, account names, private links, or personal categorization rules. The existing project attribution remains public.
+
 ## Scoped category-creation review — 2026-11-30 (UTC)
 
 All **91 source-manifest files**, the **26-member `0.12.0` wheel**, the **50-file `0.12.0` sdist**, and both temporary Codex/Antigravity installer payloads were scanned after the final edit with zero findings for local user paths, NAS targets, personal email addresses, private preference markers, local runtime state, or generated canary values. The subsequent audit found that a token-shaped server error name could reach stderr and category draft state. The correction displays local messages and HTTP status, retains only the recognized 404 code for internal recovery, and records HTTP status in new category, budget, and posted-transaction error fields. Older local draft records retain their original contents. Private coordination and progress checkpoints remain outside `repo/`.

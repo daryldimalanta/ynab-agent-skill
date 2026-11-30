@@ -27,7 +27,7 @@ def main():
     original_parent = purchase_memos.parent_memo
 
     def drop_context(*args, **kwargs):
-        return original_parent(*args, **kwargs).replace("May post as separate charges", "")
+        return original_parent(*args, **kwargs).replace("Order may post as separate charges", "")
 
     def assume_unique(units, target, **options):
         key = next(k for k, u in units.items() if u["amount"] == target)
