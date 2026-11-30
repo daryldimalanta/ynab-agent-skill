@@ -210,8 +210,6 @@ def _apply_receipt_approval_locked(
         draft["stage"] = "approval_rejected" if rejected else "approval_uncertain"
         draft["approval_error"] = {
             "status": exc.status,
-            "name": exc.error_name,
-            "detail": exc.detail,
         }
         store.save_draft(draft)
         raise
@@ -379,8 +377,6 @@ def _apply_draft_locked(
         draft["apply_finished_at"] = store.now()
         draft["error"] = {
             "status": exc.status,
-            "name": exc.error_name,
-            "detail": exc.detail,
         }
         store.save_draft(draft)
         if draft["operation"] == "delete":

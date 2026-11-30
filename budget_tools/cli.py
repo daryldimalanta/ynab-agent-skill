@@ -17,7 +17,16 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-from budget_tools import __version__, planning, utils, transaction_workflow
+from budget_tools import (
+    __version__,
+    categories,
+    category_workflow,
+    planning,
+    scheduled,
+    scheduled_workflow,
+    transaction_workflow,
+    utils,
+)
 from budget_tools.api import ApiError, YnabClient
 from budget_tools.errors import CliError
 from budget_tools.keychain import KeychainError
@@ -144,6 +153,19 @@ def cmd_accounts(args: argparse.Namespace, store: StateStore) -> None:
 
 
 def cmd_categories(args: argparse.Namespace, store: StateStore) -> None:
+    if getattr(args, "categories_command", None) == "draft-create":
+        categories.validate_draft_inputs(
+            store, name=args.name, group_name=args.group, group_id=args.group_id
+        )
+        draft = categories.create_draft(
+            utils._client(),
+            store,
+            name=args.name,
+            group_name=args.group,
+            group_id=args.group_id,
+        )
+        utils._json_output(_draft_public(draft))
+        return
     plan_id = _selected_plan(store)
     groups = utils._client().get_categories(plan_id)
     utils._json_output(
@@ -244,6 +266,53 @@ def cmd_purchases(args: argparse.Namespace, store: StateStore) -> None:
     utils._json_output(_draft_public(result) if result.get("workflow") == "purchase_batch" else result)
 
 
+def cmd_scheduled(args: argparse.Namespace, store: StateStore) -> None:
+    command = args.scheduled_command
+    if command == "cancel-draft":
+        result = scheduled_workflow.execute(store, args.draft_id, client_factory=utils._client, command="cancel")
+        utils._json_output(_draft_public(result))
+        return
+    plan = _selected_plan(store)
+    client = utils._client()
+    if command == "list":
+        result = scheduled.read_list(client, plan, account=args.account, since=args.since, until=args.until, limit=args.limit)
+    elif command == "get":
+        result = scheduled.read_one(client, plan, args.schedule_id)
+    elif command == "draft-recreate":
+        result = scheduled.recreate(client, store, args.draft_id, args.date)
+    else:
+        action = command.removeprefix("draft-")
+        changes: dict[str, Any] = {}
+        if action == "create":
+            changes = {"payee_id":None, "category_id":None, "memo":None, "flag_color":None}
+        if action != "delete":
+            for field in ("date", "frequency", "memo"):
+                if getattr(args, field, None) is not None:
+                    changes[field] = getattr(args, field)
+            if args.account is not None:
+                changes["account_id"] = utils._resolve_account(client, plan, args.account)["id"]
+            if args.category is not None:
+                changes["category_id"] = utils._resolve_category(client, plan, args.category)["id"]
+            if args.uncategorized:
+                changes["category_id"] = None
+            if args.payee is not None:
+                changes["payee_id"] = utils._resolve_payee(client, plan, args.payee)["id"]
+            if args.new_payee is not None:
+                changes.update(payee_id=None, payee_name=args.new_payee)
+            if args.no_payee:
+                changes["payee_id"] = None
+            if args.outflow is not None or args.inflow is not None:
+                changes["amount"] = _milliunits(args.outflow if args.outflow is not None else args.inflow, outflow=args.outflow is not None)
+            if args.clear_memo:
+                changes["memo"] = None
+            if args.flag is not None or args.clear_flag:
+                changes["flag_color"] = None if args.clear_flag else args.flag
+        result = scheduled.create_draft(client, store, action, changes,
+            schedule_id=getattr(args, "schedule_id", None), account=args.account,
+            reason=getattr(args, "reason", None), duplicate_reason=getattr(args, "duplicate_reason", None))
+    utils._json_output(_draft_public(result) if command.startswith("draft-") else result)
+
+
 def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
     """Adapt CLI requests to the shared guarded workflow interfaces."""
     command = args.drafts_command
@@ -256,6 +325,30 @@ def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
     draft = store.load_draft(args.draft_id)
     if command == "show":
         utils._json_output(_draft_public(draft))
+        return
+
+    if draft.get("workflow") == "category_creation" or draft.get("operation") == "category_create":
+        if (
+            getattr(args, "confirm_protected", None) is not None
+            or getattr(args, "confirm_adopt", None) is not None
+        ):
+            raise CliError("Category drafts cannot use posted-transaction or purchase confirmations")
+        result = category_workflow.execute(
+            store,
+            args.draft_id,
+            client_factory=utils._client,
+            command=command,
+            confirm=getattr(args, "confirm", None),
+        )
+        utils._json_output(_draft_public(result))
+        return
+
+    if draft.get("workflow") == "scheduled_transactions" or str(draft.get("operation", "")).startswith("scheduled_"):
+        if getattr(args, "confirm_protected", None) is not None or getattr(args, "confirm_adopt", None) is not None:
+            raise CliError("Schedule drafts cannot use posted-transaction or purchase confirmations")
+        result = scheduled_workflow.execute(store, args.draft_id, client_factory=utils._client,
+            command=command, confirm=getattr(args, "confirm", None))
+        utils._json_output(_draft_public(result))
         return
 
     if draft.get("workflow") == "purchase_batch":
@@ -336,8 +429,63 @@ def build_parser() -> argparse.ArgumentParser:
     use.add_argument("plan", help="Exact plan name or id")
 
     commands.add_parser("accounts", help="List active plan accounts")
-    commands.add_parser("categories", help="List plan categories")
+    categories_parser = commands.add_parser(
+        "categories", help="List plan categories or draft a new category"
+    )
+    categories_commands = categories_parser.add_subparsers(
+        dest="categories_command", required=False
+    )
+    category_draft = categories_commands.add_parser(
+        "draft-create",
+        help="Prepare a reviewed new category under an exact existing group; makes no API write",
+    )
+    category_draft.add_argument("--name", required=True, help="Exact new category name")
+    category_group = category_draft.add_mutually_exclusive_group(required=True)
+    category_group.add_argument("--group", help="Exact eligible parent category group name")
+    category_group.add_argument("--group-id", help="Exact eligible parent category group UUID")
     commands.add_parser("payees", help="List plan payees")
+
+    schedules = commands.add_parser("scheduled-transactions", help="Inspect future templates and prepare reviewed lifecycle changes")
+    schedule_commands = schedules.add_subparsers(dest="scheduled_command", required=True)
+    schedule_list = schedule_commands.add_parser("list")
+    for option in ("account", "since", "until"):
+        schedule_list.add_argument("--" + option)
+    schedule_list.add_argument("--limit", type=int)
+    schedule_commands.add_parser("get").add_argument("schedule_id")
+    for action in ("create", "update"):
+        option = schedule_commands.add_parser("draft-" + action)
+        create = action == "create"
+        if not create:
+            option.add_argument("schedule_id")
+        option.add_argument("--account", required=create)
+        option.add_argument("--date", required=create)
+        option.add_argument("--frequency", choices=scheduled.FREQUENCIES, required=create)
+        amount = option.add_mutually_exclusive_group(required=create)
+        amount.add_argument("--outflow")
+        amount.add_argument("--inflow")
+        category = option.add_mutually_exclusive_group(required=create)
+        category.add_argument("--category")
+        category.add_argument("--uncategorized", action="store_true")
+        payee = option.add_mutually_exclusive_group(required=create)
+        payee.add_argument("--payee")
+        payee.add_argument("--new-payee", help="Exact confirmed missing name; 200-character schedule limit")
+        payee.add_argument("--no-payee", action="store_true")
+        memo = option.add_mutually_exclusive_group()
+        memo.add_argument("--memo")
+        memo.add_argument("--clear-memo", action="store_true")
+        flag = option.add_mutually_exclusive_group()
+        flag.add_argument("--flag", choices=[f for f in scheduled.FLAGS if f is not None])
+        flag.add_argument("--clear-flag", action="store_true")
+        if create:
+            option.add_argument("--duplicate-reason", help="Explicit reviewed intent to create despite duplicate candidates")
+    removal = schedule_commands.add_parser("draft-delete")
+    removal.add_argument("schedule_id")
+    removal.add_argument("--account", required=True)
+    removal.add_argument("--reason", required=True)
+    recreation = schedule_commands.add_parser("draft-recreate")
+    recreation.add_argument("draft_id")
+    recreation.add_argument("--date", required=True)
+    schedule_commands.add_parser("cancel-draft").add_argument("draft_id")
 
     budgets = commands.add_parser("budgets", help="Read monthly budgets and draft category assignments")
     budget_commands = budgets.add_subparsers(dest="budgets_command", required=True)
@@ -502,6 +650,8 @@ def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) 
             cmd_budgets(args, state)
         elif args.command == "transactions":
             cmd_transactions(args, state)
+        elif args.command == "scheduled-transactions":
+            cmd_scheduled(args, state)
         elif args.command == "purchases":
             cmd_purchases(args, state)
         elif args.command == "drafts":

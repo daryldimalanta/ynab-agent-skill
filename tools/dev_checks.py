@@ -10,6 +10,17 @@ from tools.runtime import bootstrap
 
 ROOT = Path(__file__).absolute().parents[1]
 FORMATTED = (
+    "budget_tools/scheduled.py",
+    "budget_tools/scheduled_workflow.py",
+    "budget_tools/categories.py",
+    "budget_tools/category_workflow.py",
+    "tests/test_scheduled_contract.py",
+    "tests/test_scheduled_workflow.py",
+    "tests/test_category_creation.py",
+    "validation/test_scheduled_safety.py",
+    "validation/audit_scheduled_checks.py",
+    "validation/test_category_creation_safety.py",
+    "validation/audit_category_creation_checks.py",
     "budget_tools/transaction_workflow.py",
     "budget_tools/purchases.py",
     "budget_tools/purchase_memos.py",

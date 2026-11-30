@@ -1,7 +1,7 @@
 ---
 name: ynab-agent-skill
 license: MIT
-description: "Use the local ynab-agent-skill command to read monthly budgets and remaining category balances, prepare approved budget assignments, and find, create, categorize, split, update, or delete transactions in the user's own YNAB plan. Apply for budget planning, receipts, transaction management, and reviewed online order estimates/reconciliation."
+description: "Use the local ynab-agent-skill command to read monthly budgets and remaining category balances, prepare approved budget assignments, draft reviewed category creation in existing groups, and find, create, categorize, split, update, or delete transactions in the user's own YNAB plan. Apply for budget planning, category creation, receipts, transaction management, reviewed online order estimates/reconciliation, and scheduled-transaction lifecycle management."
 ---
 
 # ynab-agent-skill
@@ -46,11 +46,30 @@ If escalation is unavailable or denied, stop dependent API work and give the use
 
 Never use raw `security` commands, token exports, temporary token files, or direct API calls as a workaround. After an interrupted or uncertain write, restore access and use `drafts reconcile DRAFT_ID`; a successful auth check is not permission to replay the write.
 
+## Scheduled transactions
+
+Requires CLI 0.11.0. Read [scheduled lifecycle guidance](references/scheduled-transactions.md) before scheduled-template work. Use `scheduled-transactions list/get`, prepare `draft-create`, `draft-update`, `draft-delete` or `draft-recreate`, and obtain approval of the complete immutable draft before `drafts apply`. Scheduled amounts/dates/frequencies are future intent, not payment evidence. YNAB owns occurrence generation. Exact next-date filtering does not project every recurrence.
+
+Regular non-transfer schedules support all API frequencies, explicit one-time/zero entries and exact fields. Split/transfer schedules are read-only. Pause/resume, skip-once, enter-now and finite repeats have no supported lifecycle command. Do not emulate them with ordinary transactions. Keep missing-payee consent (200-character schedule limit) separate from draft approval. Changed/advanced templates require fresh review. Reconcile uncertain writes without replay; unknown creation IDs remain unresolved. `scheduled-transactions cancel-draft` only cancels eligible local pending intent. Schedule `drafts resume` is unsupported.
+
 ## Monthly budget planning
 
 Requires CLI 0.7.0 or later. Read [budget planning](references/budget-planning.md) for monthly balances, assignment drafts, review fields, and recovery. Use `budgets months` to discover months and `budgets get YYYY-MM` to read a particular month. Show Assigned, Activity, and Available separately; use the API's Available value, which can include rollover. Ready to Assign is separate from category availability.
 
 Budget changes use `budgets draft-assign`, then the same explicit draft-review and `drafts apply` approval boundary. A request to inspect budgets or suggest a plan does not authorize assigning money. Ask for the month or intended amount when ambiguous. Do not infer personal category defaults or spending habits from repository examples.
+
+## Reviewed category creation
+
+Requires CLI 0.12.0. Keep bare `categories` for read-only listing of non-deleted categories. To add a new category under an existing eligible category group in the selected plan:
+
+```ynab
+categories draft-create --name "Example Category" --group "Example Group"
+categories draft-create --name "Example Category" --group-id 10000000-0000-4000-8000-000000000001
+```
+
+Require one exact eligible parent group (`--group` exact name or `--group-id` UUID). Never infer a group from the category name, fall back to another group, use a hidden/deleted/internal/system-managed group (`Internal Master Category`, `Credit Card Payments`, `Hidden Categories`), or create a missing group. When group names are ambiguous, review the displayed candidate names and UUIDs and use `--group-id` for the intended group. Preserve exact intended spelling, capitalization, Unicode, and punctuation; reject blank names, control characters, and accidental outer whitespace. Duplicate checks within the selected parent inspect active and hidden categories using NFC/casefold equivalence (deleted tombstones do not block; same-name categories in other groups do not change the parent).
+
+Present the exact plan, parent group name and UUID, and new category name from `drafts show DRAFT_ID` before asking for approval. For several new categories, prepare separate drafts and review their complete list together. Apply only after explicit approval with `drafts apply DRAFT_ID --confirm DRAFT_ID`. Application revalidates the plan, parent eligibility/name, and absence of duplicates or unresolved attempts (including after rate waits), sends only `name` and `category_group_id` to `POST /plans/{plan_id}/categories`, persists `result_id` before independent GET readback, and verifies active presence in the intended group. Never replay an uncertain write or `applying` attempt; use `drafts reconcile DRAFT_ID` (`drafts resume` is unsupported). With a known ID, reconciliation verifies exact presence without proving local authorship; with an unknown ID, it reports candidates and leaves authorship unresolved. Notes, targets, funding, group creation, category moves, and transaction edits are outside this command.
 
 ## Read-only allocation reports
 
@@ -62,7 +81,7 @@ Interpret reimbursement wording in context, including clear spelling variants. D
 
 ## Match the transaction
 
-Preserve the complete transaction ID returned by YNAB. Posted transactions originating from a schedule can have underscore/date suffixes; the suffix is part of their identity, not proof that they are future scheduled entries. Use the record's `date` for date checks. Never strip the suffix, skip such records, or substitute a recurring template ID after an error. Future scheduled templates are a separate resource not exposed by this CLI.
+Preserve the complete transaction ID returned by YNAB. Posted transactions originating from a schedule can have underscore/date suffixes; the suffix is part of their identity, not proof that they are future scheduled entries. Use the record's `date` for date checks. Never strip the suffix, skip such records, or substitute a recurring template ID after an error. Future scheduled templates use a separate resource and the `scheduled-transactions` commands; follow the scheduled lifecycle reference.
 
 Use explicit inclusive date bounds, an exact account, and an exact amount:
 

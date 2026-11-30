@@ -238,7 +238,7 @@ def execute(store: StateStore, draft_id: str, *, client_factory: Callable[[], Yn
                 rejected = exc.status is not None and 400 <= exc.status < 500
                 draft.update(status="failed" if rejected else "uncertain",
                              stage="write_rejected" if rejected else "write_uncertain",
-                             error={"status": exc.status, "name": exc.error_name})
+                             error={"status": exc.status})
                 if exc.status == 429:
                     draft.update(status="pending", stage="write_rate_limited")
                 store.save_draft(draft)

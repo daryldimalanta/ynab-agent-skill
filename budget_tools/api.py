@@ -30,10 +30,6 @@ class ApiError(RuntimeError):
         parts = [self.message]
         if self.status is not None:
             parts.append(f"HTTP {self.status}")
-        if self.error_name:
-            parts.append(self.error_name)
-        if self.detail:
-            parts.append(self.detail)
         return ": ".join(parts)
 
 
@@ -182,19 +178,50 @@ class YnabClient:
     @staticmethod
     def _api_error(status: int, raw: bytes) -> ApiError:
         name = None
-        detail = None
         try:
             parsed = json.loads(raw.decode("utf-8"))
             error = parsed.get("error", {}) if isinstance(parsed, dict) else {}
-            if isinstance(error, dict):
-                name = str(error.get("name")) if error.get("name") else None
-                detail = str(error.get("detail")) if error.get("detail") else None
+            if status == 404 and isinstance(error, dict) and error.get("name") == "resource_not_found":
+                name = "resource_not_found"
         except (UnicodeDecodeError, json.JSONDecodeError):
             pass
-        return ApiError("YNAB API request failed", status=status, error_name=name, detail=detail)
+        return ApiError("YNAB API request failed", status=status, error_name=name)
 
     def get_user(self) -> dict[str, Any]:
         return self.request("GET", "/user")["data"]["user"]
+
+    def get_scheduled_transactions(self, plan_id: str) -> list[dict[str, Any]]:
+        data = self.request("GET", f"/plans/{_safe_id(plan_id)}/scheduled_transactions").get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("scheduled_transactions"), list):
+            raise ValueError("Malformed scheduled transaction list response")
+        return data["scheduled_transactions"]
+
+    def get_scheduled_transaction(self, plan_id: str, schedule_id: str) -> dict[str, Any]:
+        return self._scheduled_response(self.request(
+            "GET", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}"))
+
+    @staticmethod
+    def _scheduled_response(response: dict[str, Any]) -> dict[str, Any]:
+        data = response.get("data")
+        record = data.get("scheduled_transaction") if isinstance(data, dict) else None
+        if not isinstance(record, dict):
+            raise ValueError("Malformed scheduled transaction response; reconcile attempted writes")
+        return record
+
+    def create_scheduled_transaction(self, plan_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._scheduled_response(self.request(
+            "POST", f"/plans/{_safe_id(plan_id)}/scheduled_transactions",
+            body={"scheduled_transaction": payload}))
+
+    def update_scheduled_transaction(self, plan_id: str, schedule_id: str,
+                                     payload: dict[str, Any]) -> dict[str, Any]:
+        return self._scheduled_response(self.request(
+            "PUT", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}",
+            body={"scheduled_transaction": payload}))
+
+    def delete_scheduled_transaction(self, plan_id: str, schedule_id: str) -> dict[str, Any]:
+        return self._scheduled_response(self.request(
+            "DELETE", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}"))
 
     def get_plans(self) -> list[dict[str, Any]]:
         return self.request("GET", "/plans")["data"]["plans"]
@@ -206,8 +233,26 @@ class YnabClient:
         return self.request("GET", f"/plans/{_safe_id(plan_id)}/settings")["data"]["settings"]
 
     def get_categories(self, plan_id: str) -> list[dict[str, Any]]:
-        data = self.request("GET", f"/plans/{_safe_id(plan_id)}/categories")["data"]
+        data = self.request("GET", f"/plans/{_safe_id(plan_id)}/categories").get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("category_groups"), list):
+            raise ValueError("Malformed category groups response")
         return data["category_groups"]
+
+    def create_category(
+        self, plan_id: str, *, name: str, category_group_id: str
+    ) -> dict[str, Any]:
+        if not isinstance(name, str) or not name:
+            raise ValueError("Category name is required")
+        response = self.request(
+            "POST",
+            f"/plans/{_safe_id(plan_id)}/categories",
+            body={"category": {"name": name, "category_group_id": _safe_id(category_group_id)}},
+        )
+        data = response.get("data")
+        category = data.get("category") if isinstance(data, dict) else None
+        if not isinstance(category, dict):
+            raise ValueError("Malformed category response; reconcile attempted writes")
+        return category
 
     def get_payees(self, plan_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/plans/{_safe_id(plan_id)}/payees")["data"]["payees"]

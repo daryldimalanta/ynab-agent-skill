@@ -287,6 +287,26 @@ def _draft_public(draft: dict[str, Any]) -> dict[str, Any]:
             target = draft["proposal"]["recovered"]["pending"]["id"]
             result["apply_command"] += f" --confirm-adopt {target}"
             result["resume_command"] += f" --confirm-adopt {target}"
+    if draft.get("workflow") == "scheduled_transactions":
+        result["schedule_review"] = {"intent": draft.get("proposal"), "before": draft.get("before_detail"),
+                                     "payload": draft.get("payload")}
+        result["verification"] = draft.get("verification")
+        result["readback"] = draft.get("readback")
+        result["result_id"] = draft.get("result_id")
+    if draft.get("workflow") == "category_creation":
+        proposal = draft.get("proposal", {})
+        result["category_review"] = {
+            "plan_id": draft.get("plan_id"),
+            "plan_name": proposal.get("plan_name"),
+            "category_group_id": draft.get("payload", {}).get("category_group_id"),
+            "category_group_name": proposal.get("category_group_name"),
+            "name": draft.get("payload", {}).get("name"),
+        }
+        result["verification"] = draft.get("verification")
+        result["readback"] = draft.get("readback")
+        result["result_id"] = draft.get("result_id")
+        if draft.get("candidates") is not None:
+            result["candidates"] = draft.get("candidates")
     if draft.get("workflow") == "deletion_restore":
         result["restoration_review"] = {
             "original_transaction": draft.get("before_detail"),

@@ -3,5 +3,5 @@
 
 interface:
   display_name: "ynab-agent-skill"
-  short_description: "Review YNAB budgets, balances, and transactions"
-  default_prompt: "Use $ynab-agent-skill to review a monthly budget or transaction and prepare any requested change for my approval."
+  short_description: "Review YNAB budgets, categories, transactions, and schedules"
+  default_prompt: "Use $ynab-agent-skill to review a monthly budget, category creation, transaction, or scheduled template and prepare any requested change for my approval."

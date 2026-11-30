@@ -10,6 +10,10 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Scoped category-creation review — 2026-11-30 (UTC)
+
+All **91 source-manifest files**, the **26-member `0.12.0` wheel**, the **50-file `0.12.0` sdist**, and both temporary Codex/Antigravity installer payloads were scanned after the final edit with zero findings for local user paths, NAS targets, personal email addresses, private preference markers, local runtime state, or generated canary values. The subsequent audit found that a token-shaped server error name could reach stderr and category draft state. The correction displays local messages and HTTP status, retains only the recognized 404 code for internal recovery, and records HTTP status in new category, budget, and posted-transaction error fields. Older local draft records retain their original contents. Private coordination and progress checkpoints remain outside `repo/`.
+
 ## Scoped single-category change review — 2026-10-18 (UTC)
 
 The current 79 source/report files, task-owned diff and candidate commit contents were reviewed for personal local paths, email addresses, private preferences/household defaults, private coordination records, financial evidence and credential material. No such content was introduced by the change. New fixture values are explicitly fictional; attribution and existing public project identity remain intentional. Private progress, installation preferences and recovery records remain outside the distributable repository.

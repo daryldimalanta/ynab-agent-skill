@@ -43,7 +43,7 @@ The distributable skill is located at `skills/ynab-agent-skill`. To install it n
 - **What it does**: The installer copies the reviewed skill files. It preserves your existing private preferences (`references/local-preferences.md`) byte-for-byte across updates. If no preferences exist, it generates a minimal file pointing to the checkout's executable. It also handles legacy `ynab-codex-skill` migration to avoid duplicate active skills and creates safe backups in `~/.ynab-agent-skill-backups/`.
 - **Dry run**: Add `--dry-run` to preview changes without modifying the filesystem.
 
-**Note**: Installing the skill does not install a standalone application. The default CLI and Python package (`budget_tools`) remain in this repository checkout; an optional CLI wheel is described below. The installed skill finds the local executable via the `local-preferences.md` file generated during installation, or by searching your PATH. Native skill discovery by the host app may require a fresh session or reload. The installer verifies each installed public file and private preference bytes. Each host update is staged and verified before replacement. The installer keeps separate unique backups per host and restores both prior installations on a caught update failure. A process kill or power loss can require manual restoration from those backups. Only the eight explicitly listed public skill files are distributed; extra source files are excluded. Unknown or linked storage paths are rejected. It does not run a live financial workflow test.
+**Note**: Installing the skill does not install a standalone application. The default CLI and Python package (`budget_tools`) remain in this repository checkout; an optional CLI wheel is described below. The installed skill finds the local executable via the `local-preferences.md` file generated during installation, or by searching your PATH. Native skill discovery by the host app may require a fresh session or reload. The installer verifies each installed public file and private preference bytes. Each host update is staged and verified before replacement. The installer keeps separate unique backups per host and restores both prior installations on a caught update failure. A process kill or power loss can require manual restoration from those backups. Only the nine explicitly listed public skill files are distributed; extra source files are excluded. Unknown or linked storage paths are rejected. It does not run a live financial workflow test.
 
 ### Using the CLI directly
 
@@ -59,6 +59,39 @@ ynab-agent-skill --version
 The `export` applies to the current shell. To use another shell or agent environment, add this checkout's absolute `bin` directory to that environment's PATH, or invoke the quoted absolute executable path. Keep the launcher beside the package; copying the launcher alone will not install the application. Help and version do not read credentials or private application state.
 
 Memo conventions are described in [memo guidance](skills/ynab-agent-skill/references/memos.md). Personal defaults may be kept in `references/local-preferences.md` inside the installed skill, owned by the user with mode `600`; keep the installed directory private. That optional file is not distributed, and its source-tree counterpart is ignored. Preference files never grant financial-write authorization.
+
+## Scheduled transactions
+
+CLI 0.11.0 adds scheduled-template reads and reviewed creation, updates, deletion, local draft cancellation and deliberate recreation. Scheduled entries are future templates; YNAB owns occurrence generation. Read [scheduled lifecycle guidance](skills/ynab-agent-skill/references/scheduled-transactions.md) for full review, input and recovery rules.
+
+```ynab
+scheduled-transactions list
+scheduled-transactions get SCHEDULE_ID
+scheduled-transactions draft-create --account ACCOUNT --date YYYY-MM-DD --frequency monthly --outflow AMOUNT --category CATEGORY --payee PAYEE
+scheduled-transactions draft-update SCHEDULE_ID --memo "Reviewed future memo"
+scheduled-transactions draft-delete SCHEDULE_ID --account ACCOUNT --reason "Stop future entries"
+```
+
+Creation requires explicit frequency, future UTC date (up to five calendar years), amount, category choice and payee choice. Regular non-transfer templates are writable; existing split/transfer templates remain readable. All 13 API frequencies, one-time entries, inflows and explicit zero placeholders are supported. Missing-payee names require exact consent and a 200-character limit for schedules. Possible duplicates require review; unknown creation outcomes block further creation.
+
+Apply only after concrete draft approval. The workflow seals intent, locks drafts and schedule mutations, revalidates after waits, and verifies using independent GETs. A changed/advanced template requires fresh review. Interrupted writes use `drafts reconcile`; schedule drafts cannot use `drafts resume`. Never replay an unknown creation. Dedicated pause, skip-once, enter-now and finite-repeat operations are unsupported. Deleting a template does not cancel a merchant subscription. Native date-edit normalization remains unverified; differing first/next dates stop verification. [Interpretation acceptance scenarios](validation/SCHEDULED_ACCEPTANCE_CASES.md) are separate from offline tests.
+
+## Reviewed category creation
+
+CLI 0.12.0 adds reviewed category creation under an existing eligible group while leaving bare `categories` output unchanged:
+
+```ynab
+categories
+categories draft-create --name "Example Category" --group "Example Group"
+categories draft-create --name "Example Category" --group-id 10000000-0000-4000-8000-000000000001
+drafts show DRAFT_ID
+drafts apply DRAFT_ID --confirm DRAFT_ID
+drafts reconcile DRAFT_ID
+```
+
+Parent selection reads the full grouped `/categories` response (including empty groups) and requires an exact eligible parent group name or explicit `--group-id` UUID; ambiguous names list eligible names and UUIDs for `--group-id`, and hidden, deleted, internal, or system-managed groups (`Internal Master Category`, `Credit Card Payments`, `Hidden Categories`) are rejected. Original spelling, capitalization, Unicode, and punctuation are preserved, while blank names, outer whitespace, and control characters are rejected. Duplicate checks in the selected group include hidden categories via NFC/casefold equivalence (deleted tombstones do not block; same-name categories in other groups do not alter the parent).
+
+Application acquires draft and plan-scoped category locks, checks durable unresolved attempts across processes, revalidates after waits/429s, persists `applying` before sending `POST /plans/{plan_id}/categories` with only `name` and `category_group_id`, saves any returned ID before independent GET readback, and verifies active presence in the exact parent group. Uncertain/interrupted writes and `applying` records never replay; `drafts reconcile` uses GET only (`drafts resume` is unsupported). Notes, targets, funding, group creation, category moves, and transaction edits are outside this command. [Category acceptance cases](validation/CATEGORY_ACCEPTANCE_CASES.md) separate model interpretation and live pilots from offline checks.
 
 ## Single-category transactions
 
@@ -119,13 +152,13 @@ Dates, names, and amounts above are fictional. Specify `YYYY-MM` or `YYYY-MM-01`
 
 `--assigned` sets a new total, whereas `--increase` or `--decrease` calculates a total from the current assignment. Drafting makes no API write. Review the exact plan/month/category, before/after amounts, difference, estimated availability, and Ready to Assign impact, including negative estimates. Only after explicit approval use the returned `drafts apply ID --confirm ID` command. Application rechecks current state and reads back the final assignment and balances. Changed state requires a new review; uncertain writes must be reconciled without replay.
 
-Budget drafts use the existing sealed private draft storage and 24-hour expiry. Budget operations have draft and plan locks, and rate-limit retries revalidate state and age. `drafts reconcile ID` only reads YNAB; `drafts resume` is unsupported for budget assignments. Single-category assignments are supported, including Credit Card Payment categories. Target editing, plan/category creation, automatic multi-category allocation and atomic transfers between categories are outside this release. For the full review and recovery contract, see [budget planning guidance](skills/ynab-agent-skill/references/budget-planning.md).
+Budget drafts use the existing sealed private draft storage and 24-hour expiry. Budget operations have draft and plan locks, and rate-limit retries revalidate state and age. `drafts reconcile ID` only reads YNAB; `drafts resume` is unsupported for budget assignments. Single-category assignments are supported, including Credit Card Payment categories. Target editing, plan/group creation, automatic multi-category allocation and atomic transfers between categories are outside this release (single-category creation under an existing group uses `categories draft-create`). For the full review and recovery contract, see [budget planning guidance](skills/ynab-agent-skill/references/budget-planning.md).
 
 The API contracts are documented in YNAB's official [monthly endpoints](https://github.com/ynab/ynab-sdk-python/blob/main/docs/MonthsApi.md) and [category endpoints](https://github.com/ynab/ynab-sdk-python/blob/main/docs/CategoriesApi.md). No live financial operation is authorized by these examples.
 
 ## Receipt workflow
 
-Transaction IDs are opaque identifiers. Preserve the complete ID returned by YNAB, including any underscore/date suffix on a posted recurring transaction. Do not strip a suffix, infer scheduled status from it, or substitute a recurring template ID after a failed lookup. The transaction's `date` field, which may have been edited, supplies its date. Future scheduled templates use a separate API resource that this CLI does not expose.
+Transaction IDs are opaque identifiers. Preserve the complete ID returned by YNAB, including any underscore/date suffix on a posted recurring transaction. Do not strip a suffix, infer scheduled status from it, or substitute a recurring template ID after a failed lookup. The transaction's `date` field, which may have been edited, supplies its date. Future scheduled templates use the separate `scheduled-transactions` command group; ordinary posted operations retain their own resource and identity.
 
 Prefix these command fragments with `ynab-agent-skill`:
 
@@ -247,7 +280,7 @@ python3 -B -m tools.quality quick
 python3 -B -m tools.quality full
 ```
 
-`quick` runs source consistency and both ordinary suites. `full` also runs all six mutation diagnostics. The runner uses synthetic temporary state and a Python guard inherited by child processes; it blocks accidental network, Keychain, existing home-file and private application-state access. Installer subprocesses are restricted to synthetic homes. This is a guard for reviewed Python tests, not an operating-system sandbox against hostile or native code. Reports go only to ignored `tmp/quality/`, with source revision/digest, interpreter/platform, commands, exit status and structured results; raw test output and private values are excluded. Confirm a saved report still matches the source with `python3 -B -m tools.quality full --check-report tmp/quality/REPORT.json`. A quick report cannot satisfy a full-report check.
+`quick` runs source consistency and both ordinary suites. `full` also runs all eight mutation diagnostics. The runner uses synthetic temporary state and a Python guard inherited by child processes; it blocks accidental network, Keychain, existing home-file and private application-state access. Installer subprocesses are restricted to synthetic homes. This is a guard for reviewed Python tests, not an operating-system sandbox against hostile or native code. Reports go only to ignored `tmp/quality/`, with source revision/digest, interpreter/platform, commands, exit status and structured results; raw test output and private values are excluded. Confirm a saved report still matches the source with `python3 -B -m tools.quality full --check-report tmp/quality/REPORT.json`. A quick report cannot satisfy a full-report check.
 
 Maintain `tools/source_manifest.txt` when adding source or instruction files. Every public source directory is scanned without following links; only explicitly named generated reports and build/cache directories are excluded. Use `ynab` fenced blocks for parser-checked CLI examples in README, skill and references; placeholders are parsed as arguments, trailing `...` denotes optional additional flags, and unknown commands or malformed quoting fail the check. Examples are never executed. The checker verifies the installer allowlist, canonical version, standalone license, discovery metadata, selected CLI shapes and current-document file links. It does not validate every prose claim or replace model interpretation evaluations. Historical reports are excluded from the source digest.
 
@@ -262,21 +295,23 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_transaction_read_
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_budget_planning_checks
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_purchase_checks
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_single_category_checks
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_scheduled_checks
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m validation.audit_category_creation_checks
 ```
 
-Fixtures are synthetic. Both test directories must be run. The general mutation diagnostic injects seven faults in memory; the new-payee diagnostic injects four, the transaction-read diagnostic injects ten, the budget-planning diagnostic injects seven, the purchase diagnostic injects eight, and the single-category diagnostic injects five (41 faults total). All require a passing unmodified control and exit nonzero for missed faults or test errors. Assertion failures from an exercised fault are detection evidence, not normal regressions; loader/fixture errors do not count. The [receipt acceptance checklist](validation/RECEIPT_ACCEPTANCE_CASES.md) and [budget acceptance checklist](validation/BUDGET_ACCEPTANCE_CASES.md) and [online purchase acceptance checklist](validation/PURCHASE_ACCEPTANCE_CASES.md) are separate from automated tests. No live integration test is run automatically.
+Fixtures are synthetic. Both test directories must be run. The general mutation diagnostic injects seven faults in memory; the new-payee diagnostic injects four, the transaction-read diagnostic injects ten, the budget-planning diagnostic injects seven, the purchase diagnostic injects eight, the single-category diagnostic injects five, the schedule diagnostic injects eighteen, and the category-creation diagnostic injects twelve (71 faults total). All require a passing unmodified control and exit nonzero for missed faults or test errors. Assertion failures from an exercised fault are detection evidence, not normal regressions; loader/fixture errors do not count. The [receipt acceptance checklist](validation/RECEIPT_ACCEPTANCE_CASES.md), [budget acceptance checklist](validation/BUDGET_ACCEPTANCE_CASES.md), [online purchase acceptance checklist](validation/PURCHASE_ACCEPTANCE_CASES.md), [scheduled acceptance checklist](validation/SCHEDULED_ACCEPTANCE_CASES.md), and [category creation acceptance checklist](validation/CATEGORY_ACCEPTANCE_CASES.md) are separate from automated tests. No live integration test is run automatically.
 
 ## Developer checks and packaging
 
-Run `python3 -B -m tools.dev_checks` after environment setup. It applies correctness lint to all Python sources, formatting checks to the new workflow/tool modules, and strict typing to the transaction execution boundary, shared errors and three purchase modules. The scope is explicit in `pyproject.toml` and `tools/dev_checks.py`; this does not claim the older modules have been fully formatted or strictly typed.
+Run `python3 -B -m tools.dev_checks` after environment setup. It applies correctness lint to all Python sources, formatting checks to the new workflow/tool modules, and strict typing to the transaction execution boundary, shared errors, three purchase modules, both scheduled-transaction modules and both category-creation modules. The scope is explicit in `pyproject.toml` and `tools/dev_checks.py`; this does not claim the older modules have been fully formatted or strictly typed.
 
-The supported library execution interface is `budget_tools.transaction_workflow.execute(store, draft_id, client_factory=..., command="apply", confirm=draft_id)`. It owns terms, sealed intent, draft/target locks, status, expiry, stale-state checks, durable progress, readback and recovery. Use `command="reconcile"` for API reads only or `command="resume"` for remaining receipt approval only. The CLI delegates to it. Private helpers ending `_locked` are not supported entry points. Confirmation remains an operator assertion; it does not authenticate human approval. Monthly assignments use `budget_tools.planning.execute`. Purchase batches use `budget_tools.purchase_workflow.execute`; their child drafts cannot execute independently.
+The supported library execution interface is `budget_tools.transaction_workflow.execute(store, draft_id, client_factory=..., command="apply", confirm=draft_id)`. It owns terms, sealed intent, draft/target locks, status, expiry, stale-state checks, durable progress, readback and recovery. Use `command="reconcile"` for API reads only or `command="resume"` for remaining receipt approval only. The CLI delegates to it. Private helpers ending `_locked` are not supported entry points. Confirmation remains an operator assertion; it does not authenticate human approval. Scheduled lifecycle operations use `budget_tools.scheduled_workflow.execute` (`apply`, read-only `reconcile`, or local `cancel`; no schedule `resume`). Category creation operations use `budget_tools.category_workflow.execute` (`apply` or read-only `reconcile`; no `resume`). Monthly assignments use `budget_tools.planning.execute`. Purchase batches use `budget_tools.purchase_workflow.execute`; their child drafts cannot execute independently.
 
 An optional wheel packages the CLI and `budget_tools` only; the skill still uses the reviewed folder installer. Build and inspect it locally:
 
 ```sh
 uv build --wheel --out-dir /private/tmp/ynab-public-wheel
-.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.10.0-py3-none-any.whl
+.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.12.0-py3-none-any.whl
 ```
 
 Replace the filename with the version reported by the build. `pyproject.toml` derives it from `budget_tools/__init__.py`. The checker rejects extra/missing files and requires exact package source bytes, license, metadata and both command aliases. Private state, preferences, tests, handoffs, receipts and host installations are excluded. Installing a wheel into a separate virtual environment does not migrate credentials, state, host preferences or executable locations. Inspect the exact artifact again after source changes; no build command publishes it. Only macOS behavior has been verified even though Python wheel metadata uses a generic platform tag.

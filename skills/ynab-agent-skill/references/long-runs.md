@@ -34,3 +34,11 @@ Older versions recorded definite rate rejections as `failed` / `write_rejected` 
 The 24-hour draft lifetime still applies immediately before every write attempt, including after long waits. Read-only verification/reconciliation can finish after expiry. Plan very large batches so drafts can be reviewed and applied within their existing lifetime; multi-hour rate handling does not grant indefinite financial-write authorization.
 
 For budget assignment drafts, `drafts reconcile` reads the stored month/category target without writing. `drafts resume` is not supported, and an attempted assignment cannot be applied again. Monthly assignment, activity, availability, Ready to Assign, category metadata and currency changes can invalidate review. See [budget planning](budget-planning.md) before preparing a fresh assignment after resolving an uncertain result.
+
+## Scheduled templates
+
+For CLI 0.11.0 schedules, follow [scheduled lifecycle recovery](scheduled-transactions.md). A template advancing or changing during a wait invalidates its reviewed snapshot. Schedule expiry, selected plan, duplicate candidates and future UTC dates are rechecked after capacity waits and confirmed 429 responses. Unknown sends are never retried. Use `drafts reconcile` for attempted schedules; `drafts resume` does not apply. Preserve unknown creation outcomes across session interruption and do not create replacements or infer IDs.
+
+## Category creation
+
+For CLI 0.12.0 category creation drafts (`categories draft-create`), each new category is a separate sealed draft tracked independently so interruption after an earlier verified creation never replays it. Selected plan, parent group eligibility/name, duplicate absence, and durable unresolved-destination blocks are rechecked before send and after capacity/429 waits. Never replay an uncertain or `applying` category attempt. Use `drafts reconcile DRAFT_ID` (reads only; `drafts resume` is unsupported); known IDs require exact active ID/name/parent verification, and unknown IDs report candidates with unresolved authorship.

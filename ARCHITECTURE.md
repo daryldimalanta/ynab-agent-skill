@@ -26,6 +26,10 @@ ynab-agent-skill/
 │   ├── transaction_workflow.py      Guarded execution and durable recovery
 │   ├── utils.py                     Resolvers and shared helpers
 │   ├── errors.py                    Shared command/workflow error
+│   ├── scheduled.py                 Template reads, validation and sealed lifecycle drafts
+│   ├── scheduled_workflow.py        Guarded schedule execution and read-only recovery
+│   ├── categories.py                Raw parent-group resolution, collision checks and sealed drafts
+│   ├── category_workflow.py         Guarded category creation execution and read-only recovery
 │   ├── planning.py                  Monthly reads and guarded budget assignments
 │   ├── receipts.py                  Receipt proposal validation and normalization
 │   ├── api.py                       HTTP transport and YNAB resource methods
@@ -125,7 +129,7 @@ These arrows show responsibility and data flow. `SKILL.md` is an instruction fil
 
 `main(argv, store=...)` accepts an injected `StateStore` for isolated tests. Production `_client()` obtains a token through `keychain.py` and constructs `YnabClient`. Many tests replace `_client()`; API-contract tests instead provide the real client with an offline transport.
 
-Transaction reads separate transport from presentation. `_transaction_query` obtains scoped, non-deleted parent records; `cmd_transactions` applies exact signed-amount filters and display limits. Default list and match use `_transaction_summary`. Opt-in `transactions list --include-splits` and single-record `get` share `_transaction_detail`, preserving parent context and live child categories, signed amounts, and memos. Bulk formatting never calls single-record endpoints. This change adds no persistence format, schedule resolver, reporting classifier, or write workflow; existing seals, expiry, locks, verification, and recovery stay in their current layers. `tests/test_transaction_reads.py` exercises these read contracts and suffixed-ID apply/recovery through the real client with synthetic transport.
+Transaction reads separate transport from presentation. `_transaction_query` obtains scoped, non-deleted parent records; `cmd_transactions` applies exact signed-amount filters and display limits. Default list and match use `_transaction_summary`. Opt-in `transactions list --include-splits` and single-record `get` share `_transaction_detail`, preserving parent context and live child categories, signed amounts, and memos. Bulk formatting never calls single-record endpoints. This posted-read change adds no persistence format, reporting classifier, or write workflow; existing seals, expiry, locks, verification, and recovery stay in their current layers. `tests/test_transaction_reads.py` exercises these read contracts and suffixed-ID apply/recovery through the real client with synthetic transport.
 
 ### Budget planning: `planning.py`
 
@@ -194,6 +198,7 @@ For a confirmed missing payee, `draft-receipt-create --new-payee` seals the exac
 | `transactions draft-*` | API reads, no transaction write | Save a sealed local draft |
 | `budgets months`, `budgets get` | API reads | Read configuration and rate-limit state |
 | `budgets draft-assign` | API reads, no budget write | Save a sealed monthly assignment draft |
+| `categories draft-create` | API reads, no category write | Save a sealed category creation draft |
 | `drafts list`, `show` | None | Read private drafts; listing may initialize private directories |
 | `drafts deletion-history` | None | Create the private Markdown history if absent and return its path; preserve existing contents |
 | `drafts apply` | May create/update/approve/delete a transaction, recreate a deleted transaction, or set a monthly category assignment | Persist progress, verification results, audit records, and deletion/restoration history |
@@ -316,7 +321,7 @@ This tree describes the implementation; it is not a sample of anyone's private s
 
 Some tests share fixtures across both directories: `FakeClient` lives in `tests/test_budget_tools.py`, and `OfflineCase` / `ReviewClient` live in `validation/test_post_implementation_safety.py`. Keep both directories available when running tests. `validation` works as a Python namespace package without an `__init__.py`.
 
-Run both unittest discovery commands and all six mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
+Run both unittest discovery commands and all seven mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
 
 ## Where to make a change
 
@@ -338,3 +343,27 @@ Use synthetic fixtures for development. Preserve exact expected categories, amou
 `install.sh` delegates to `tools/install_skill.py`, which distributes one allowlisted skill to Codex and Antigravity IDE. Host UI metadata stays in `agents/openai.yaml`; financial behavior remains in the shared Python application. Staging, byte verification, private preference preservation, per-host recovery archives and caught-failure rollback protect updates. No app registration or live financial test is implied by file installation.
 
 `tools/quality.py` launches the same isolated offline suites for either host and records source-bound results. `tools/offline_guard/sitecustomize.py` propagates accidental-access restrictions to reviewed Python children. `tools/consistency.py` checks a bounded set of public contracts against an explicit source manifest. These tools do not replace semantic review, hostile-code isolation, model interpretation evaluations or a separately authorized live pilot. Guarded transaction execution and CLI-only wheel packaging are implemented. Transaction read/draft handlers still adapt argparse/output through `transactions.py`; further domain separation and strict typing of older modules remain future work. Development tools are separate from the offline financial gate; their checked scope is explicit, and wheel contents require a separate artifact audit.
+
+## Scheduled template lifecycle (0.11.0)
+
+`scheduled.py` owns complete template list/get presentation, inclusive `date_next` filters, exact field validation, payload merging, duplicate candidates, sealed create/update/delete drafts and fresh recreation from a verified deletion. Existing split/transfer details are readable, but their mutation is rejected. The module does not calculate recurrence or create posted occurrences. `scheduled_workflow.execute` is the supported library entry point; the CLI routes schedule operations explicitly and existing posted workflows reject them.
+
+A new workflow (`scheduled_transactions`) and distinct `scheduled_create`, `scheduled_update`, `scheduled_delete` operations use existing protected draft files. Schema version and target schedule ID live in sealed `proposal`; learned creation/payee IDs are progress fields. Global review serialization, stored posted IDs and existing workflow formats are unchanged. Runtime/credential labels and state roots retain their existing values.
+
+Execution reloads sealed intent under the draft lock, then holds a schedule-plan lock for create/update/delete/cancel/reconcile. Terms, confirmation, pending status, 24-hour expiry, selected plan, exact current template and reference eligibility precede mutation. Duplicate candidates and unresolved local creates block unreviewed duplication. Future UTC dates, references and stale state are rechecked after capacity waits and confirmed 429s. Locks cannot serialize native YNAB or other clients.
+
+The real client sends `scheduled_transaction` wrappers to dedicated scheduled endpoints. PUT includes required account/date and every supported preserved field. Write-started is durable before sending. Acknowledged identity is saved before independent GET verification; malformed success, timeouts, interrupts and uncertain transport leave non-replayable progress. Readback compares exact fields, shape and first/next dates. Date-edit normalization is not proven by offline tests; a differing first date is a conflict requiring review, not an automatically accepted normalization.
+
+`drafts reconcile` performs only API reads, even after expiry or selected-plan changes, against the stored plan/target. Known-target new-payee identity can be recovered from an independent unique payee read. Missing creation identity remains unresolved; there is no heuristic adoption or replay route. Deletion absence requires account visibility. Reconciliation establishes observed state, not which client caused it. Local cancellation is limited to pending intent without a possible write. Recreating a verified deletion uses a fresh future date, new creation identity, duplicate checks and fresh review. There is no schedule `resume` stage.
+
+The [scheduled contract tests](tests/test_scheduled_contract.py) use the actual HTTP serializer against an independent fictional endpoint model. [Schedule safety tests](validation/test_scheduled_safety.py) exercise authorization, uncertainty, post-wait validation, readback, persisted progress and compatibility; [process/library tests](tests/test_scheduled_workflow.py) verify cross-process serialization. [Eighteen targeted faults](validation/audit_scheduled_checks.py) are mandatory in the full quality gate. The [acceptance matrix](validation/SCHEDULED_ACCEPTANCE_CASES.md) maps requirements and planned interpretation evaluations. Model interpretation and live service semantics are separate evidence categories.
+
+## Reviewed category creation (0.12.0)
+
+`categories.py` owns input validation, raw parent-group resolution from `YnabClient.get_categories` (retaining empty groups that `utils._category_records` drops), active/hidden NFC+casefold child collision checks (allowing deleted tombstones and same-name siblings in other groups), durable unresolved-destination checks, and sealed `category_creation` / `category_create` drafts. `category_workflow.execute` is the supported library entry point; `cmd_drafts` routes category drafts explicitly before posted-transaction handling.
+
+Execution acquires `draft:<id>` and then `category-plan:<plan_id>` (in that order on both `apply` and `reconcile`). Terms, confirmation, unattempted pending status, 24-hour expiry, selected plan/name, parent group eligibility/name, child duplicate absence, and durable unresolved-destination checks run before `before_send` and repeat after rate-limit or capacity waits. `YnabClient.create_category` sends `POST /plans/{plan_id}/categories` with only `{"category": {"name": ..., "category_group_id": ...}}`; `ApiError.__str__` omits `detail` and restricts `error_name` tokens to avoid leaking error-body values.
+
+`before_send` persists `applying` / `write_started` / `write_may_have_occurred=True` before network I/O; confirmed `429` returns to `pending`, definitive `4xx` rejections (`400`, `401`, `403`, `404`, `409`, `422`) record `failed`, and timeouts, `408`, `5xx`, malformed `201` responses, and interrupts record `uncertain` without replay. A returned category UUID is validated and saved as `result_id` (`verification_pending`) before independent GET readback verifies active presence, exact name, and exact parent group. `drafts reconcile` performs GET-only recovery against the sealed plan (`drafts resume` is unsupported); successful known-ID verification establishes current presence and requires explicit active flags, while unknown-ID reconciliation reports candidates and leaves authorship unresolved.
+
+See [category contract tests](tests/test_category_creation.py), [category safety tests](validation/test_category_creation_safety.py), [twelve targeted faults](validation/audit_category_creation_checks.py), and [category acceptance cases](validation/CATEGORY_ACCEPTANCE_CASES.md). Model interpretation evaluations and live category creation remain separate from offline verification.
