@@ -1,5 +1,11 @@
 # Validation
 
+## Post-upgrade session notification guidance — 2026-12-05 (UTC)
+
+Version **0.13.0** on base `cdbb0d2302e3f1b8355334151d60e5f4504f96f9` (instruction and documentation update only; Python runtime/code unchanged from the prior `0.13.0` full mutation run `tmp/quality/20261205T102615081680Z.json`). Adds post-upgrade host restart/new-chat notification guidance and a strict prohibition against automatically restarting or closing the host app or active session in `SKILL.md`, `references/preferences.md`, `validation/PREFERENCE_ACCEPTANCE_CASES.md`, and `README.md`.
+
+`python3 -B -m tools.quality quick` exited **0** under Python **3.12.15** on Darwin **27.2.0 arm64**, with `consistency` passed, **381 core tests**, and **91 safety tests** (0 failures, 0 errors, 0 skips; report `tmp/quality/20261205T201235513414Z.json`, source-manifest SHA-256 `1786b49b87cb22004b63d0fb63be877b0439b1591c5ce4e18ecb7d0b36e2b7d`).
+
 ## Pre-draft update prompt guidance — 2026-12-05 (UTC)
 
 Version **0.13.0** on base `ee2d05f5ed4081f61ba8b3fbf8ac15193b4ad8de` (instruction and documentation update only; Python runtime/code unchanged from the prior `0.13.0` full mutation run `tmp/quality/20261205T102615081680Z.json`). Adds pre-draft repository/installation update check, incoming-change summary, and explicit pull/reinstall prompt guidance to `SKILL.md`, `references/preferences.md`, `validation/PREFERENCE_ACCEPTANCE_CASES.md`, and `README.md`.

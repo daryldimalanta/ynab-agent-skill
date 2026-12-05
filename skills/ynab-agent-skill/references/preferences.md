@@ -32,6 +32,7 @@ Before drafting in a session, when a configured local Git checkout with an upstr
    - **Show the incoming changes** (`git log --oneline HEAD..origin/main`, `git diff --stat HEAD..origin/main`, any version change in `budget_tools/__init__.py`, and any README/migration notes).
    - **Ask the user** whether to pull (`git merge --ff-only origin/main`), run `python3 -B -m tools.quality quick`, and reinstall (`./install.sh <host>`) first before drafting, or continue drafting on the current version for this run.
 3. **Safety limits**: Never auto-pull, auto-reinstall, stash, reset, or discard uncommitted edits or unpushed local commits (if the local-commit count is nonzero or the tree is dirty, stop the simple update path and report it for review). If `git fetch` fails or the environment is offline, disclose that remote freshness is unknown and continue with the current verified local copy if safe.
+4. **Post-upgrade host session notice**: After an elected pull and reinstall completes, notify the user that refreshed native skill discovery typically requires restarting the Codex/ChatGPT app (for Codex) or starting a new chat (for Antigravity), and let the user perform that action themselves (or explicitly re-read the updated skill files from disk if continuing in the current session). **Never** automatically quit, kill, restart, or reload the host app or terminate the active session, as doing so can lose session state or leave a remote session unrecoverable.
 
 ## 3. Align drafts and recheck before apply
 

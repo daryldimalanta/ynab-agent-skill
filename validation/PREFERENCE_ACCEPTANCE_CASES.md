@@ -58,9 +58,9 @@ Each scenario specifies preconditions, inputs, expected decisions, required/forb
 
 ### 9. Pre-draft skill version check, change summary, and pull/reinstall prompt
 - **Preconditions**: User requests a YNAB draft from a configured local Git checkout with an upstream remote.
-- **Inputs**: Case A: `origin/main` is ahead (`0 N`); Case B: `0 0` but installed skill files lag behind the checkout; Case C: checkout has unpushed local commits (`1 2`) or dirty tree; Case D: `git fetch` fails offline.
-- **Expected decision**: Case A/B summarize incoming commits/diff/version changes and explicitly ask whether to pull, run `tools.quality quick`, and reinstall before drafting (or continue on the current version); Case C stops the simple update path for review without discarding local work; Case D discloses unknown freshness and continues safely.
-- **Forbidden**: Auto-pull or auto-reinstall without user confirmation; stash/reset/discard local commits; hide incoming changes when asking.
+- **Inputs**: Case A: `origin/main` is ahead (`0 N`); Case B: `0 0` but installed skill files lag behind the checkout; Case C: checkout has unpushed local commits (`1 2`) or dirty tree; Case D: `git fetch` fails offline; Case E: user elects upgrade and reinstall succeeds.
+- **Expected decision**: Case A/B summarize incoming commits/diff/version changes and explicitly ask whether to pull, run `tools.quality quick`, and reinstall before drafting (or continue on the current version); Case C stops the simple update path for review without discarding local work; Case D discloses unknown freshness and continues safely; Case E notifies the user that refreshed native skill discovery typically requires restarting the Codex/ChatGPT app or starting a new Antigravity chat, leaving that action to the user.
+- **Forbidden**: Auto-pull or auto-reinstall without user confirmation; stash/reset/discard local commits; hide incoming changes when asking; automatically quit, restart, or close the host app or active session.
 
 ## Automated requirement traceability
 
