@@ -10,6 +10,10 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Scoped preference workflow review — 2026-12-05 (UTC)
+
+Scanned all **97 source-manifest files**, `VALIDATION.md`, `PRIVACY_REVIEW.md`, all commits in `main..HEAD` (using the configured noreply commit identity), the **27-member `0.13.0` wheel**, and the **56-entry `0.13.0` sdist** with zero findings for `/Users/` paths, personal email addresses, Drive/Docs IDs or URLs, NAS hostnames, or personal memo defaults/categories/venues/accounts. Synthetic privacy canary tests verify that prohibited memo values, fallback bases, override evidence, quarantine notes, and maintenance resolution notes never echo in `preferences validate` output. Private host preferences and backups remain outside `repo/`.
+
 ## Scoped online order memo review — 2026-11-30 (UTC)
 
 Reviewed the changed source and tests and scanned the tracked tree, reachable main-branch blobs, and generated wheel and source archive for selected private-data indicators. The change uses fictional fixture data and a generic separate-charge notice. It does not embed a household memo marker, purchase history, account names, private links, or personal categorization rules. The existing project attribution remains public.
