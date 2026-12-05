@@ -2,7 +2,7 @@
 
 Requires CLI 0.9.0. This is for physical Amazon purchases and other online merchants with evidence that one order may produce separate charges. One confirmed card account/currency is supported. Delivery dates are fulfillment hints; items arriving together may ship and charge separately. Mixed tenders, installments, refunds, cancellations, cross-order captures and revised item allocations need separate review.
 
-The host interprets a user-provided screenshot or invoice into private JSON. The CLI validates exact amounts, categories, identities and execution; it does not bundle OCR, search mail/photos/Amazon accounts or upload receipt images. Cropped tax/payment totals, missing dates, unknown categories and unclear item attribution must stay unresolved until evidence is supplied. Read [memo guidance](memos.md) for preservation and the user's requested private format. Use their chosen trailing marker as optional `automation_marker`; no personal default belongs in public examples.
+The host interprets a user-provided screenshot or invoice into private JSON. The CLI validates exact amounts, categories, identities and execution; it does not bundle OCR, search mail/photos/Amazon accounts or upload receipt images. Cropped tax/payment totals, missing dates, unknown categories and unclear item attribution must stay unresolved until evidence is supplied. Check [preference workflow guidance](preferences.md) for active account/categorization rules and read [memo guidance](memos.md) for preservation and the user's requested private format. Use their chosen trailing marker as optional `automation_marker`; no personal default belongs in public examples.
 
 ## Order evidence schema
 

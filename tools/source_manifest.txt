@@ -20,6 +20,7 @@ skills/ynab-agent-skill/agents/openai.yaml
 skills/ynab-agent-skill/references/budget-planning.md
 skills/ynab-agent-skill/references/long-runs.md
 skills/ynab-agent-skill/references/memos.md
+skills/ynab-agent-skill/references/preferences.md
 skills/ynab-agent-skill/references/proposal.md
 tests/FIXTURES.md
 tests/__init__.py
@@ -85,7 +86,12 @@ skills/ynab-agent-skill/references/scheduled-transactions.md
 validation/SCHEDULED_ACCEPTANCE_CASES.md
 budget_tools/categories.py
 budget_tools/category_workflow.py
+budget_tools/preferences.py
 tests/test_category_creation.py
+tests/test_preferences.py
 validation/test_category_creation_safety.py
+validation/test_preference_safety.py
 validation/audit_category_creation_checks.py
+validation/audit_preference_checks.py
 validation/CATEGORY_ACCEPTANCE_CASES.md
+validation/PREFERENCE_ACCEPTANCE_CASES.md

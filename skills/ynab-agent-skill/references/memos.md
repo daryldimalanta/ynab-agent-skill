@@ -1,6 +1,6 @@
 # Receipt memos
 
-Use the current user's explicitly requested format or private installation preferences. No personal memo style, venue, trip purpose, or automation marker is a distributed default. When no style is supplied, use a concise receipt-supported description. Never copy illustrative amounts or wording into an actual proposal.
+Use the current user's explicitly requested format or private installation preferences (see [preference workflow guidance](preferences.md)). No personal memo style, venue, trip purpose, or automation marker is a distributed default. When no style is supplied, use a concise receipt-supported description. Never copy illustrative amounts or wording into an actual proposal. Keep private card-ending or wallet-alias mappings in the designated private mapping source and out of YNAB memos unless explicitly requested for that transaction.
 
 ## Amounts, tips, and units
 

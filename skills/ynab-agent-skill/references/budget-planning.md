@@ -1,6 +1,6 @@
 # Monthly budget planning
 
-Use CLI 0.7.0 or later after the skill's terms, authentication, and exact-plan checks. These commands apply to the selected plan; `plans list` and `plans use` identify or select a whole YNAB plan. Budget commands address monthly allocations within it.
+Use CLI 0.7.0 or later after the skill's terms, authentication, [preference workflow guidance](preferences.md), and exact-plan checks. These commands apply to the selected plan; `plans list` and `plans use` identify or select a whole YNAB plan. Budget commands address monthly allocations within it.
 
 ## Read and explain
 

@@ -46,8 +46,10 @@ class TestInstaller(unittest.TestCase):
     def test_both_targets(self):
         result = self.run_installer("both")
         self.assertEqual(result.returncode, 0)
-        self.assertTrue(os.path.isdir(os.path.join(self.temp_home, ".codex/skills/ynab-agent-skill")))
-        self.assertTrue(os.path.isdir(os.path.join(self.temp_home, ".gemini/config/skills/ynab-agent-skill")))
+        for rel in (".codex/skills/ynab-agent-skill", ".gemini/config/skills/ynab-agent-skill"):
+            dest = os.path.join(self.temp_home, rel)
+            self.assertTrue(os.path.isdir(dest))
+            self.assertTrue(os.path.isfile(os.path.join(dest, "references", "preferences.md")))
 
     def test_dry_run(self):
         result = self.run_installer("both", "--dry-run")

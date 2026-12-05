@@ -17,7 +17,8 @@ import uuid
 SKILL_FILES = (
     'SKILL.md', 'LICENSE.txt', 'agents/openai.yaml',
     'references/budget-planning.md', 'references/long-runs.md',
-    'references/memos.md', 'references/proposal.md', 'references/purchases.md',
+    'references/memos.md', 'references/preferences.md',
+    'references/proposal.md', 'references/purchases.md',
     'references/scheduled-transactions.md',
 )
 HOSTS = {'codex': '.codex/skills', 'antigravity': '.gemini/config/skills'}

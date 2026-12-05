@@ -16,7 +16,7 @@ Use the returned full schedule ID. Preserve opaque posted transaction IDs, inclu
 
 ## Prepare a local draft
 
-Create only when explicitly requested. Resolve the exact account, category and payee; never invent missing recurrence or date instructions. Require a future ISO date in UTC, at most five calendar years ahead. The February 29 upper bound clamps to February 28 in a non-leap fifth year. Today and past dates are rejected and the date is checked again after rate waits.
+Create only when explicitly requested. Check applicable [preference workflow guidance](preferences.md) and resolve the exact account, category and payee; never invent missing recurrence or date instructions. Require a future ISO date in UTC, at most five calendar years ahead. The February 29 upper bound clamps to February 28 in a non-leap fifth year. Today and past dates are rejected and the date is checked again after rate waits.
 
 ```ynab
 scheduled-transactions draft-create --account ACCOUNT --date YYYY-MM-DD --frequency monthly --outflow AMOUNT --category CATEGORY --payee PAYEE
