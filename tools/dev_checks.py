@@ -35,6 +35,10 @@ FORMATTED = (
     "tools/dev_checks.py",
     "tests/test_transaction_workflow.py",
     "tests/test_packaging.py",
+    "budget_tools/preferences.py",
+    "tests/test_preferences.py",
+    "validation/test_preference_safety.py",
+    "validation/audit_preference_checks.py",
 )
 
 

@@ -22,6 +22,7 @@ from budget_tools import (
     categories,
     category_workflow,
     planning,
+    preferences,
     scheduled,
     scheduled_workflow,
     transaction_workflow,
@@ -31,7 +32,7 @@ from budget_tools.api import ApiError, YnabClient
 from budget_tools.errors import CliError
 from budget_tools.keychain import KeychainError
 from budget_tools.receipts import ReceiptProposalError
-from budget_tools.state import StateError, StateStore, TERMS_VERSION
+from budget_tools.state import StateError, StateStore, TERMS_VERSION, read_private_json
 from budget_tools.transaction_workflow import _check_draft_age
 from budget_tools.transactions import (
     _canonical_subtransactions,  # re-exported for existing callers
@@ -373,6 +374,20 @@ def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
     ))
 
 
+def cmd_preferences(args: argparse.Namespace, store: StateStore) -> int:
+    if args.preferences_command != "validate":
+        raise CliError("Unsupported preferences command")
+    context = read_private_json(Path(args.context))
+    draft = store.load_draft(args.draft_id) if args.draft_id else None
+    report = preferences.validate_preference_context(
+        context,
+        draft=draft,
+        require_maintenance_resolved=args.require_maintenance_resolved,
+    )
+    utils._json_output(report)
+    return 0 if report["valid"] else 1
+
+
 def _add_mutation_fields(parser: argparse.ArgumentParser, *, create: bool) -> None:
     parser.add_argument("--account", required=create, help="Exact account name or id")
     parser.add_argument("--date", required=create, help="ISO date, YYYY-MM-DD")
@@ -624,6 +639,20 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("draft_id")
     resume.add_argument("--confirm", required=True, help="Must exactly match the draft id")
     resume.add_argument("--confirm-adopt", help="Exact provisional transaction ID for unfinished purchase adoption")
+
+    prefs = commands.add_parser("preferences", help="Validate preference discovery, alignment, and maintenance state")
+    prefs_commands = prefs.add_subparsers(dest="preferences_command", required=True)
+    prefs_validate = prefs_commands.add_parser(
+        "validate",
+        help="Validate a private preference-check context offline without touching YNAB or external providers",
+    )
+    prefs_validate.add_argument("--context", required=True, help="Path to a private mode-600 preference context JSON file")
+    prefs_validate.add_argument("--draft-id", help="Optional sealed draft ID to inspect read-only")
+    prefs_validate.add_argument(
+        "--require-maintenance-resolved",
+        action="store_true",
+        help="Fail if any preference maintenance obligation remains unresolved",
+    )
     return parser
 
 
@@ -656,6 +685,8 @@ def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) 
             cmd_purchases(args, state)
         elif args.command == "drafts":
             cmd_drafts(args, state)
+        elif args.command == "preferences":
+            return cmd_preferences(args, state)
         else:
             parser.error("Unknown command")
     except (

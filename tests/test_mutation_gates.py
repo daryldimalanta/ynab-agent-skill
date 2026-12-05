@@ -16,6 +16,7 @@ from validation import (
     audit_single_category_checks,
     audit_scheduled_checks,
     audit_category_creation_checks,
+    audit_preference_checks,
 )
 
 
@@ -30,6 +31,7 @@ class MutationGateTests(unittest.TestCase):
             audit_single_category_checks,
             audit_scheduled_checks,
             audit_category_creation_checks,
+            audit_preference_checks,
         ):
             with self.subTest(runner=module.__name__):
                 outcomes = iter([control])

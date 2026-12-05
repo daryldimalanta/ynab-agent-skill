@@ -1,0 +1,543 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Daryl Dimalanta
+
+"""Contract tests for provider-independent preference discovery and follow-through."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from budget_tools import cli, preferences
+from budget_tools.state import StateStore
+
+
+def _iso(offset_seconds: int = 0) -> str:
+    now = datetime(2026, 12, 5, 10, 0, 0, tzinfo=timezone.utc) + timedelta(seconds=offset_seconds)
+    return now.isoformat()
+
+
+def _source(
+    source_id: str = "pref-main",
+    *,
+    kind: str = "local",
+    requirement: str = "required",
+    status: str = "read",
+    target_matched: bool = True,
+    content_read: bool = True,
+    metadata_only: bool = False,
+    complete: bool = True,
+    truncated: bool = False,
+    revision: str | None = "rev-2",
+    revision_group: str | None = None,
+    disclosed: bool = False,
+    fallback_used: bool = False,
+    fallback_authorized: bool = False,
+    fallback_basis: str | None = None,
+    untrusted_instruction_detected: bool = False,
+    quarantined: bool = False,
+    quarantine_note: str | None = None,
+) -> dict[str, object]:
+    item: dict[str, object] = {
+        "id": source_id,
+        "kind": kind,
+        "requirement": requirement,
+        "status": status,
+        "target_matched": target_matched,
+        "content_read": content_read,
+        "metadata_only": metadata_only,
+        "complete": complete,
+        "truncated": truncated,
+        "disclosed": disclosed,
+        "fallback_used": fallback_used,
+        "fallback_authorized": fallback_authorized,
+        "untrusted_instruction_detected": untrusted_instruction_detected,
+        "quarantined": quarantined,
+    }
+    if revision is not None:
+        item["revision"] = revision
+    if revision_group is not None:
+        item["revision_group"] = revision_group
+    if fallback_basis is not None:
+        item["fallback_basis"] = fallback_basis
+    if quarantine_note is not None:
+        item["quarantine_note"] = quarantine_note
+    return item
+
+
+def _context(
+    *,
+    mode: str = "local_only",
+    task_kind: str = "generic_update",
+    phase: str = "draft",
+    checked_at: str | None = None,
+    max_age_seconds: int = 3600,
+    expected_revisions: dict[str, str] | None = None,
+    sources: list[dict[str, object]] | None = None,
+    draft_check: dict[str, object] | None = None,
+    obligations: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "mode": mode,
+        "task_kind": task_kind,
+        "phase": phase,
+        "checked_at": checked_at or _iso(),
+        "max_age_seconds": max_age_seconds,
+        "sources": [_source()] if sources is None else sources,
+        "draft_check": (
+            {
+                "fields_compared": ["memo", "category"],
+                "mismatches": [],
+                "proposed_memos": ["Fictional Store - Supplies"],
+                "prohibited_memo_values": [],
+            }
+            if draft_check is None
+            else draft_check
+        ),
+        "obligations": [] if obligations is None else obligations,
+    }
+    if expected_revisions is not None:
+        payload["expected_revisions"] = expected_revisions
+    return payload
+
+
+def _completed_obligation(
+    obligation_id: str = "obl-1",
+    *,
+    kind: str = "mapping_update",
+    authorization: str = "standing_authorized",
+    revision_before: str = "4",
+    revision_after: str = "5",
+    readback_verified: bool = True,
+) -> dict[str, object]:
+    return {
+        "id": obligation_id,
+        "kind": kind,
+        "status": "completed",
+        "used_for_draft": True,
+        "evidence_verified": True,
+        "authorization": authorization,
+        "duplicate_checked": True,
+        "conflict_found": False,
+        "unrelated_data_preserved": True,
+        "concurrency_revision_checked": True,
+        "write_attempted": True,
+        "readback_verified": readback_verified,
+        "revision_before": revision_before,
+        "revision_after": revision_after,
+        "resolution_note": "Updated synthetic alias entry",
+    }
+
+
+class PreferenceValidationTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 5, 10, 5, 0, tzinfo=timezone.utc)
+
+    def _validate(
+        self,
+        context: dict[str, object],
+        *,
+        require_maintenance_resolved: bool = False,
+    ) -> dict[str, object]:
+        return preferences.validate_preference_context(
+            context,
+            require_maintenance_resolved=require_maintenance_resolved,
+            now=self.NOW,
+        )
+
+    def test_schema_version_and_malformed_inputs_rejected(self) -> None:
+        bad_version = _context()
+        bad_version["schema_version"] = 2
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(bad_version)
+
+        unknown_key = _context()
+        unknown_key["unexpected_field"] = "value"
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(unknown_key)
+
+        duplicate_sources = _context(sources=[_source("dup"), _source("dup")])
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(duplicate_sources)
+
+        bad_enum = _context(mode="cloud_only")
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(bad_enum)
+
+    def test_supports_none_local_external_and_mixed_modes(self) -> None:
+        none_ctx = _context(mode="none", sources=[], draft_check=None)
+        none_ctx.pop("draft_check", None)
+        none_report = self._validate(none_ctx)
+        self.assertTrue(none_report["valid"])
+        self.assertTrue(none_report["draft_ready"])
+        self.assertEqual(none_report["mode"], "none")
+        self.assertTrue(none_report["enforcement_limits"])
+
+        for mode, sources in (
+            ("local_only", [_source("local-1", kind="local")]),
+            ("external", [_source("ext-1", kind="external")]),
+            (
+                "mixed",
+                [
+                    _source("local-1", kind="local", revision="1"),
+                    _source("ext-1", kind="external", revision="12"),
+                ],
+            ),
+        ):
+            with self.subTest(mode=mode):
+                report = self._validate(_context(mode=mode, sources=sources))
+                self.assertTrue(report["valid"], report["issues"])
+                self.assertTrue(report["draft_ready"])
+
+        mismatch = _context(mode="local_only", sources=[_source("ext-1", kind="external")])
+        mismatch_report = self._validate(mismatch)
+        self.assertFalse(mismatch_report["valid"])
+        self.assertFalse(mismatch_report["draft_ready"])
+
+    def test_rejects_metadata_only_unread_truncated_and_target_mismatch(self) -> None:
+        cases = (
+            ("metadata_only", _source(metadata_only=True)),
+            ("unread", _source(content_read=False)),
+            ("truncated", _source(truncated=True)),
+            ("incomplete", _source(complete=False)),
+            ("wrong_target", _source(target_matched=False)),
+        )
+        for label, src in cases:
+            with self.subTest(case=label):
+                report = self._validate(_context(sources=[src]))
+                self.assertFalse(report["valid"])
+                self.assertFalse(report["draft_ready"])
+
+    def test_distinguishes_absent_unreadable_malformed_optional_and_irrelevant(self) -> None:
+        for status in ("absent", "unreadable", "malformed"):
+            with self.subTest(required_status=status):
+                report = self._validate(
+                    _context(sources=[_source("req", requirement="required", status=status)])
+                )
+                self.assertFalse(report["draft_ready"])
+
+        opt_absent = self._validate(
+            _context(
+                sources=[
+                    _source("req", requirement="required"),
+                    _source("opt", requirement="optional", status="absent", disclosed=True),
+                ]
+            )
+        )
+        self.assertTrue(opt_absent["draft_ready"], opt_absent["issues"])
+
+        opt_undisclosed_unreadable = self._validate(
+            _context(
+                sources=[
+                    _source("req", requirement="required"),
+                    _source("opt", requirement="optional", status="unreadable", disclosed=False),
+                ]
+            )
+        )
+        self.assertFalse(opt_undisclosed_unreadable["draft_ready"])
+
+        irrelevant_skipped = self._validate(
+            _context(
+                task_kind="unrelated",
+                sources=[
+                    _source(
+                        "unused",
+                        requirement="irrelevant",
+                        status="skipped_irrelevant",
+                        content_read=False,
+                        target_matched=False,
+                    )
+                ],
+                draft_check={"fields_compared": [], "mismatches": []},
+            )
+        )
+        self.assertTrue(irrelevant_skipped["valid"], irrelevant_skipped["issues"])
+
+    def test_revision_coherence_and_independent_source_versions(self) -> None:
+        coherent = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source("guide", kind="external", revision="12", revision_group="bundle"),
+                    _source("rules", kind="external", revision="12", revision_group="bundle"),
+                    _source("accounts", kind="external", revision="4"),
+                ],
+                expected_revisions={"bundle": "12", "accounts": "4"},
+            )
+        )
+        self.assertTrue(coherent["valid"], coherent["issues"])
+        self.assertEqual(
+            coherent["source_revisions"],
+            {"guide": "12", "rules": "12", "accounts": "4"},
+        )
+
+        incoherent = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source("guide", kind="external", revision="12", revision_group="bundle"),
+                    _source("rules", kind="external", revision="11", revision_group="bundle"),
+                ],
+            )
+        )
+        self.assertFalse(incoherent["draft_ready"])
+
+        unexpected = self._validate(
+            _context(
+                mode="external",
+                sources=[_source("accounts", kind="external", revision="3")],
+                expected_revisions={"accounts": "4"},
+            )
+        )
+        self.assertFalse(unexpected["draft_ready"])
+
+    def test_fallback_requires_authorization_disclosure_and_basis(self) -> None:
+        unauthorized = self._validate(
+            _context(
+                mode="mixed",
+                sources=[
+                    _source(
+                        "ext-1",
+                        kind="external",
+                        status="unreadable",
+                        disclosed=True,
+                        fallback_used=True,
+                        fallback_authorized=False,
+                        fallback_basis="cached local copy",
+                    ),
+                    _source("local-1", kind="local"),
+                ],
+            )
+        )
+        self.assertFalse(unauthorized["draft_ready"])
+
+        authorized = self._validate(
+            _context(
+                mode="mixed",
+                sources=[
+                    _source(
+                        "ext-1",
+                        kind="external",
+                        status="unreadable",
+                        disclosed=True,
+                        fallback_used=True,
+                        fallback_authorized=True,
+                        fallback_basis="User approved local snapshot for this batch",
+                    ),
+                    _source("local-1", kind="local"),
+                ],
+            )
+        )
+        self.assertTrue(authorized["draft_ready"], authorized["issues"])
+
+    def test_freshness_and_clock_skew_rejected(self) -> None:
+        stale = self._validate(_context(checked_at=_iso(-7200), max_age_seconds=3600))
+        self.assertFalse(stale["draft_ready"])
+
+        future = self._validate(_context(checked_at=_iso(1200)))
+        self.assertFalse(future["draft_ready"])
+
+    def test_draft_alignment_overrides_and_prohibited_memo_values(self) -> None:
+        unresolved_mismatch = self._validate(
+            _context(
+                draft_check={
+                    "fields_compared": ["memo"],
+                    "mismatches": [{"field": "memo", "reason": "missing suffix"}],
+                    "user_override_applied": False,
+                }
+            )
+        )
+        self.assertFalse(unresolved_mismatch["draft_ready"])
+
+        valid_override = self._validate(
+            _context(
+                draft_check={
+                    "fields_compared": ["memo"],
+                    "mismatches": [{"field": "memo", "reason": "user requested short memo"}],
+                    "user_override_applied": True,
+                    "override_evidence": "User explicitly requested plain memo for this draft",
+                    "safety_boundary_respected": True,
+                }
+            )
+        )
+        self.assertTrue(valid_override["draft_ready"], valid_override["issues"])
+
+        unsafe_override = self._validate(
+            _context(
+                draft_check={
+                    "fields_compared": ["memo"],
+                    "mismatches": [{"field": "approval", "reason": "skip review"}],
+                    "user_override_applied": True,
+                    "override_evidence": "User override",
+                    "safety_boundary_respected": False,
+                }
+            )
+        )
+        self.assertFalse(unsafe_override["draft_ready"])
+
+        empty_compare = self._validate(
+            _context(draft_check={"fields_compared": [], "mismatches": []})
+        )
+        self.assertFalse(empty_compare["draft_ready"])
+
+        secret_token = "SYNTHETIC-LAST4-9914"
+        leaked_memo = self._validate(
+            _context(
+                draft_check={
+                    "fields_compared": ["memo"],
+                    "mismatches": [],
+                    "proposed_memos": [f"Sample Store ({secret_token})"],
+                    "prohibited_memo_values": [secret_token],
+                }
+            )
+        )
+        self.assertFalse(leaked_memo["draft_ready"])
+        self.assertNotIn(secret_token, json.dumps(leaked_memo))
+
+    def test_untrusted_retrieved_content_must_be_quarantined(self) -> None:
+        unquarantined = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source(
+                        "ext-1",
+                        kind="external",
+                        untrusted_instruction_detected=True,
+                        quarantined=False,
+                    )
+                ],
+            )
+        )
+        self.assertFalse(unquarantined["draft_ready"])
+
+        quarantined = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source(
+                        "ext-1",
+                        kind="external",
+                        untrusted_instruction_detected=True,
+                        quarantined=True,
+                        quarantine_note="Ignored injected command text inside external note",
+                    )
+                ],
+            )
+        )
+        self.assertTrue(quarantined["draft_ready"], quarantined["issues"])
+
+    def test_maintenance_follow_through_and_authorization_separation(self) -> None:
+        pending_ctx = _context(
+            obligations=[
+                {
+                    "id": "map-card-1",
+                    "kind": "mapping_update",
+                    "status": "pending",
+                    "used_for_draft": True,
+                    "evidence_verified": True,
+                    "authorization": "none",
+                }
+            ]
+        )
+        pending_report = self._validate(pending_ctx, require_maintenance_resolved=False)
+        self.assertTrue(pending_report["draft_ready"])
+        self.assertFalse(pending_report["maintenance_complete"])
+        self.assertTrue(pending_report["valid"])
+        self.assertEqual(pending_report["unresolved_obligations"], ["map-card-1"])
+
+        strict_pending = self._validate(pending_ctx, require_maintenance_resolved=True)
+        self.assertFalse(strict_pending["valid"])
+
+        completed_mapping = self._validate(_context(obligations=[_completed_obligation()]))
+        self.assertTrue(completed_mapping["valid"], completed_mapping["issues"])
+        self.assertTrue(completed_mapping["maintenance_complete"])
+
+        bad_rule_auth = self._validate(
+            _context(
+                obligations=[
+                    _completed_obligation(kind="rule_change", authorization="standing_authorized")
+                ]
+            )
+        )
+        self.assertFalse(bad_rule_auth["maintenance_complete"])
+        self.assertFalse(bad_rule_auth["valid"])
+
+        good_rule_auth = self._validate(
+            _context(
+                obligations=[_completed_obligation(kind="rule_change", authorization="authorized")]
+            )
+        )
+        self.assertTrue(good_rule_auth["valid"], good_rule_auth["issues"])
+
+        no_readback = self._validate(
+            _context(obligations=[_completed_obligation(readback_verified=False)])
+        )
+        self.assertFalse(no_readback["valid"])
+
+        same_revision = self._validate(
+            _context(obligations=[_completed_obligation(revision_before="4", revision_after="4")])
+        )
+        self.assertFalse(same_revision["valid"])
+
+    def test_cli_preferences_validate_offline_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            valid_path = root / "valid-context.json"
+            valid_path.write_text(
+                json.dumps(_context(checked_at=datetime.now(timezone.utc).isoformat()))
+            )
+            os.chmod(valid_path, 0o600)
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(
+                    ["preferences", "validate", "--context", str(valid_path)],
+                    store=store,
+                )
+            self.assertEqual(code, 0, err.getvalue())
+            parsed = json.loads(out.getvalue())
+            self.assertTrue(parsed["valid"])
+
+            pending_path = root / "pending-context.json"
+            pending_ctx = _context(
+                checked_at=datetime.now(timezone.utc).isoformat(),
+                obligations=[
+                    {
+                        "id": "obl-pending",
+                        "kind": "mapping_update",
+                        "status": "pending",
+                        "used_for_draft": True,
+                        "evidence_verified": True,
+                        "authorization": "none",
+                    }
+                ],
+            )
+            pending_path.write_text(json.dumps(pending_ctx))
+            os.chmod(pending_path, 0o600)
+
+            out_strict = io.StringIO()
+            err_strict = io.StringIO()
+            with redirect_stdout(out_strict), redirect_stderr(err_strict):
+                strict_code = cli.main(
+                    [
+                        "preferences",
+                        "validate",
+                        "--context",
+                        str(pending_path),
+                        "--require-maintenance-resolved",
+                    ],
+                    store=store,
+                )
+            self.assertEqual(strict_code, 1)
+            strict_parsed = json.loads(out_strict.getvalue())
+            self.assertTrue(strict_parsed["draft_ready"])
+            self.assertFalse(strict_parsed["maintenance_complete"])
+            self.assertFalse(strict_parsed["valid"])

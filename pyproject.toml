@@ -39,6 +39,7 @@ python_version = "3.12"
 files = ["budget_tools/errors.py", "budget_tools/transaction_workflow.py",
          "budget_tools/purchases.py", "budget_tools/purchase_memos.py", "budget_tools/purchase_workflow.py",
          "budget_tools/scheduled.py", "budget_tools/scheduled_workflow.py",
-         "budget_tools/categories.py", "budget_tools/category_workflow.py"]
+         "budget_tools/categories.py", "budget_tools/category_workflow.py",
+         "budget_tools/preferences.py"]
 follow_imports = "silent"
 strict = true

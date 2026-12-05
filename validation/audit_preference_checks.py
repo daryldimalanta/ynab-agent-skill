@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Daryl Dimalanta
+"""Exercised preference-validation faults must cause relevant behavioral assertion failures."""
+
+from __future__ import annotations
+
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+from budget_tools import preferences
+
+CONTRACT = "tests.test_preferences.PreferenceValidationTests."
+SAFETY = "validation.test_preference_safety.PreferenceSafetyTests."
+
+
+def run(names: list[str]) -> dict[str, int]:
+    result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(
+        unittest.defaultTestLoader.loadTestsFromNames(names)
+    )
+    return {
+        "tests": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+    }
+
+
+def _suppress_issue(issues: list[dict[str, str]], code: str) -> None:
+    issues[:] = [item for item in issues if item.get("code") != code]
+
+
+def main() -> None:
+    orig_source = preferences._check_source_entry
+    orig_revisions = preferences._check_revision_coherence
+    orig_draft = preferences._check_draft_alignment
+    orig_maintenance = preferences._check_maintenance_obligations
+
+    def drop_source_issue(code: str):
+        def broken(raw_source, *, index, mode, seen_ids, issues):
+            result = orig_source(
+                raw_source, index=index, mode=mode, seen_ids=seen_ids, issues=issues
+            )
+            _suppress_issue(issues, code)
+            return result
+
+        return broken
+
+    def skip_revision_coherence(sources_meta, expected_revisions, issues):
+        result = orig_revisions(sources_meta, expected_revisions, issues)
+        _suppress_issue(issues, "incoherent_revision_group")
+        return result
+
+    def drop_draft_issue(code: str):
+        def broken(context, *, draft, now_dt, issues):
+            orig_draft(context, draft=draft, now_dt=now_dt, issues=issues)
+            _suppress_issue(issues, code)
+
+        return broken
+
+    def drop_maintenance_issue(code: str):
+        def broken(context):
+            outcomes, unresolved, issues = orig_maintenance(context)
+            _suppress_issue(issues, code)
+            return outcomes, unresolved, issues
+
+        return broken
+
+    faults = [
+        (
+            "allow_metadata_only_required_source",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("metadata_only_read"),
+            CONTRACT + "test_rejects_metadata_only_unread_truncated_and_target_mismatch",
+        ),
+        (
+            "allow_truncated_required_source",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("truncated_required_source"),
+            CONTRACT + "test_rejects_metadata_only_unread_truncated_and_target_mismatch",
+        ),
+        (
+            "skip_target_match_check",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("target_mismatch"),
+            CONTRACT + "test_rejects_metadata_only_unread_truncated_and_target_mismatch",
+        ),
+        (
+            "skip_revision_group_coherence",
+            preferences,
+            "_check_revision_coherence",
+            skip_revision_coherence,
+            CONTRACT + "test_revision_coherence_and_independent_source_versions",
+        ),
+        (
+            "allow_unauthorized_fallback",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("unauthorized_fallback"),
+            CONTRACT + "test_fallback_requires_authorization_disclosure_and_basis",
+        ),
+        (
+            "skip_freshness_staleness_check",
+            preferences,
+            "_check_freshness",
+            lambda *a, **kw: None,
+            CONTRACT + "test_freshness_and_clock_skew_rejected",
+        ),
+        (
+            "allow_unresolved_draft_mismatch",
+            preferences,
+            "_check_draft_alignment",
+            drop_draft_issue("unresolved_draft_mismatch"),
+            CONTRACT + "test_draft_alignment_overrides_and_prohibited_memo_values",
+        ),
+        (
+            "skip_prohibited_memo_value_check",
+            preferences,
+            "_check_prohibited_memo_values",
+            lambda *a, **kw: None,
+            SAFETY + "test_pre_apply_draft_checks_seal_expiry_material_change_and_split_memos",
+        ),
+        (
+            "skip_pre_apply_material_change_block",
+            preferences,
+            "_check_draft_alignment",
+            drop_draft_issue("material_preference_change"),
+            SAFETY + "test_pre_apply_draft_checks_seal_expiry_material_change_and_split_memos",
+        ),
+        (
+            "allow_completed_maintenance_without_readback",
+            preferences,
+            "_check_maintenance_obligations",
+            drop_maintenance_issue("unverified_maintenance_readback"),
+            CONTRACT + "test_maintenance_follow_through_and_authorization_separation",
+        ),
+        (
+            "allow_rule_change_with_standing_authorization",
+            preferences,
+            "_check_maintenance_obligations",
+            drop_maintenance_issue("rule_change_requires_explicit_authorization"),
+            CONTRACT + "test_maintenance_follow_through_and_authorization_separation",
+        ),
+        (
+            "skip_untrusted_content_quarantine_check",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("unquarantined_untrusted_content"),
+            CONTRACT + "test_untrusted_retrieved_content_must_be_quarantined",
+        ),
+    ]
+
+    control = run(list(dict.fromkeys(row[-1] for row in faults)))
+    print(json.dumps({"control": control}), flush=True)
+    if not control["tests"] or control["failures"] or control["errors"]:
+        raise SystemExit("Preference controls must pass before mutation")
+
+    invalid = []
+    for name, module, symbol, broken, test in faults:
+        exercised: list[bool] = []
+
+        def tracked(*args, _broken=broken, **kwargs):
+            exercised.append(True)
+            return _broken(*args, **kwargs)
+
+        with patch.object(module, symbol, tracked):
+            result = run([test])
+        detected = bool(exercised) and result["failures"] > 0 and result["errors"] == 0
+        print(
+            json.dumps(
+                {"fault": name, **result, "exercised": bool(exercised), "detected": detected}
+            ),
+            flush=True,
+        )
+        if not detected:
+            invalid.append(name)
+    if invalid:
+        raise SystemExit("Missed or invalid preference faults: " + ", ".join(invalid))
+
+
+if __name__ == "__main__":
+    main()
