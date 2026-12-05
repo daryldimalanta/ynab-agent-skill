@@ -30,6 +30,7 @@ ynab-agent-skill/
 │   ├── scheduled_workflow.py        Guarded schedule execution and read-only recovery
 │   ├── categories.py                Raw parent-group resolution, collision checks and sealed drafts
 │   ├── category_workflow.py         Guarded category creation execution and read-only recovery
+│   ├── preferences.py               Provider-independent preference context and follow-through validator
 │   ├── planning.py                  Monthly reads and guarded budget assignments
 │   ├── receipts.py                  Receipt proposal validation and normalization
 │   ├── api.py                       HTTP transport and YNAB resource methods
@@ -43,6 +44,7 @@ ynab-agent-skill/
 │   ├── references/budget-planning.md Monthly read, review, and recovery guidance
 │   ├── references/purchases.md      Online order schemas, correction and fresh-host recovery
 │   ├── references/memos.md          Memo composition guidance
+│   ├── references/preferences.md    Provider-independent preference discovery and follow-through
 │   ├── references/long-runs.md      Batch checkpoints and recovery
 │   └── agents/openai.yaml           Optional Codex display metadata and example prompt
 ├── tests/                           Core, receipt, creation, and API-contract tests
@@ -204,6 +206,7 @@ For a confirmed missing payee, `draft-receipt-create --new-payee` seals the exac
 | `drafts apply` | May create/update/approve/delete a transaction, recreate a deleted transaction, or set a monthly category assignment | Persist progress, verification results, audit records, and deletion/restoration history |
 | `drafts reconcile` | API reads only | Update recovery state and, when finalized, local audit records |
 | `drafts resume` | May send remaining receipt approval | Persist approval progress and verification |
+| `preferences validate` | None | Read-only validation of private mode-`600` preference context and optional sealed draft |
 
 “Read-only” for reconciliation means no YNAB write. It does not mean no local filesystem changes. Likewise, creating a draft does not write a YNAB transaction, but it can require live API reads and stores private information locally.
 
@@ -313,6 +316,9 @@ This tree describes the implementation; it is not a sample of anyone's private s
 | [tests/test_mutation_gates.py](tests/test_mutation_gates.py) | Mutation runners reject missed faults, test errors, and empty/failing controls |
 | [tests/test_budget_planning.py](tests/test_budget_planning.py) | Monthly amounts, exact assignments, explicit review, stale-state/rate-wait checks, seals, locks and read-only recovery |
 | [tests/test_deletion.py](tests/test_deletion.py) | Deletion eligibility, protected-state confirmation, sealed previews, readback/recovery, private history, duplicate prevention and manual/split restoration |
+| [tests/test_preferences.py](tests/test_preferences.py) | Preference modes, content/truncation/revision checks, authorized fallbacks, overrides, prohibited memo tokens, and maintenance follow-through |
+| [validation/test_preference_safety.py](validation/test_preference_safety.py) | Mode-`600` context storage, pre-apply seal/expiry/material-change checks, split-memo guards, and synthetic privacy canaries |
+| [validation/audit_preference_checks.py](validation/audit_preference_checks.py) | Twelve deliberate preference-validation and follow-through faults |
 | [validation/audit_single_category_checks.py](validation/audit_single_category_checks.py) | Five exercised faults for regular receipt/purchase shape, category and no-split readback, and obsolete pending split rejection |
 | [validation/audit_mutation_checks.py](validation/audit_mutation_checks.py) | Seven deliberate in-memory workflow/transport faults |
 | [validation/audit_new_payee_checks.py](validation/audit_new_payee_checks.py) | Four deliberate missing-payee faults |
@@ -321,7 +327,7 @@ This tree describes the implementation; it is not a sample of anyone's private s
 
 Some tests share fixtures across both directories: `FakeClient` lives in `tests/test_budget_tools.py`, and `OfflineCase` / `ReviewClient` live in `validation/test_post_implementation_safety.py`. Keep both directories available when running tests. `validation` works as a Python namespace package without an `__init__.py`.
 
-Run both unittest discovery commands and all seven mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
+Run both unittest discovery commands and all nine mutation diagnostics in [README.md](README.md#offline-verification). Running only one directory omits coverage. Dated results are in [VALIDATION.md](VALIDATION.md); they do not mean model interpretation cases or live pilots have passed. The receipt, budget and purchase acceptance checklists are evaluation plans, not executable test suites.
 
 ## Where to make a change
 
@@ -367,3 +373,9 @@ Execution acquires `draft:<id>` and then `category-plan:<plan_id>` (in that orde
 `before_send` persists `applying` / `write_started` / `write_may_have_occurred=True` before network I/O; confirmed `429` returns to `pending`, definitive `4xx` rejections (`400`, `401`, `403`, `404`, `409`, `422`) record `failed`, and timeouts, `408`, `5xx`, malformed `201` responses, and interrupts record `uncertain` without replay. A returned category UUID is validated and saved as `result_id` (`verification_pending`) before independent GET readback verifies active presence, exact name, and exact parent group. `drafts reconcile` performs GET-only recovery against the sealed plan (`drafts resume` is unsupported); successful known-ID verification establishes current presence and requires explicit active flags, while unknown-ID reconciliation reports candidates and leaves authorship unresolved.
 
 See [category contract tests](tests/test_category_creation.py), [category safety tests](validation/test_category_creation_safety.py), [twelve targeted faults](validation/audit_category_creation_checks.py), and [category acceptance cases](validation/CATEGORY_ACCEPTANCE_CASES.md). Model interpretation evaluations and live category creation remain separate from offline verification.
+
+## Preference workflow validation (0.13.0)
+
+[`budget_tools/preferences.py`](budget_tools/preferences.py) provides `validate_preference_context()` and the `preferences validate` CLI entry point. It validates caller-supplied `schema_version: 1` metadata offline without contacting YNAB or external providers: mode consistency (`none`, `local_only`, `external`, `mixed`), required vs. optional vs. irrelevant source handling, content-read vs. metadata-only/truncated checks, bundle `revision_group` coherence vs. independent source revisions, authorized-only fallbacks, untrusted-content quarantine, freshness/clock-skew bounds, draft field alignment, prohibited memo-value checks across parent and split memos, and maintenance obligation separation (`rule_change` vs. standing-authorized mapping updates, duplicate/conflict/concurrency/revision-bump/readback invariants).
+
+When `--draft-id` is supplied, `cmd_preferences` reads the sealed draft via `StateStore.load_draft` (checking `review_digest`), verifies 24-hour expiry and pre-apply freshness against `draft.created_at`, and inspects parent/split memos read-only without modifying the draft or creating persistent preference state. Sanitized output omits raw memos, private paths, URLs, and prohibited tokens, and explicitly includes `enforcement_limits`. See [preference contract tests](tests/test_preferences.py), [preference safety tests](validation/test_preference_safety.py), [twelve preference faults](validation/audit_preference_checks.py), and [preference acceptance cases](validation/PREFERENCE_ACCEPTANCE_CASES.md).
