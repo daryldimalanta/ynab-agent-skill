@@ -1,5 +1,11 @@
 # Validation
 
+## Pre-draft update prompt guidance — 2026-12-05 (UTC)
+
+Version **0.13.0** on base `ee2d05f5ed4081f61ba8b3fbf8ac15193b4ad8de` (instruction and documentation update only; Python runtime/code unchanged from the prior `0.13.0` full mutation run `tmp/quality/20261205T102615081680Z.json`). Adds pre-draft repository/installation update check, incoming-change summary, and explicit pull/reinstall prompt guidance to `SKILL.md`, `references/preferences.md`, `validation/PREFERENCE_ACCEPTANCE_CASES.md`, and `README.md`.
+
+`python3 -B -m tools.quality quick` exited **0** under Python **3.12.15** on Darwin **27.2.0 arm64**, with `consistency` passed, **381 core tests**, and **91 safety tests** (0 failures, 0 errors, 0 skips; report `tmp/quality/20261205T200103543579Z.json`, source-manifest SHA-256 `5ce28d894d015318ab62b16f6ad558b3ba195edc7a0795b1b54d453d2446ecea`). Multi-turn model interpretation scenario 9 remains separate from automated offline tests.
+
 ## Preference discovery and follow-through — 2026-12-05 (UTC)
 
 Version **0.13.0** on base `cd6fc93864a1f4186773fd2f5a6da40341874080` adds provider-independent preference discovery and follow-through guidance (`skills/ynab-agent-skill/references/preferences.md`), early routing and generic-command alignment in `SKILL.md`, the 10-file installer allowlist (`tools/install_skill.py`), and the offline `preferences validate` CLI/validator (`budget_tools/preferences.py`). Eleven new core contract tests (`tests/test_preferences.py`), three new safety/canary tests (`validation/test_preference_safety.py`), and twelve preference-validation faults (`validation/audit_preference_checks.py`) exercise `none`/`local_only`/`external`/`mixed` modes, content-not-metadata and truncation checks, bundle `revision_group` coherence vs. independent source revisions, authorized-only fallbacks, freshness/skew, untrusted-content quarantine, draft alignment, pre-apply seal/expiry/material-change/split-memo checks, synthetic privacy canaries, and maintenance obligation authorization separation without weakening existing tests or seals.
