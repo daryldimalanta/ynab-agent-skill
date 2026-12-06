@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
-import socket
+from typing import Any, cast
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
-from contextlib import contextmanager
-from typing import Any, Callable, Optional, Tuple, Union
 
 from budget_tools import __version__
 from budget_tools.rate_limit import RateLimiter
@@ -33,8 +33,11 @@ class ApiError(RuntimeError):
         return ": ".join(parts)
 
 
-Transport = Callable[[str, str, dict[str, str], Optional[bytes], float],
-                     Union[Tuple[int, bytes], Tuple[int, bytes, dict[str, str]]]]
+Transport = Callable[
+    [str, str, dict[str, str], bytes | None, float],
+    tuple[int, bytes] | tuple[int, bytes, dict[str, str]],
+]
+WriteGuardHooks = tuple[Callable[[], None], Callable[[], None], Callable[[], None]]
 
 
 class _RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -78,11 +81,15 @@ class YnabClient:
         self._timeout = timeout
         self._transport = transport or _default_transport
         self._rate_limiter = rate_limiter
-        self._write_guard = None
+        self._write_guard: WriteGuardHooks | None = None
 
     @contextmanager
-    def write_guard(self, revalidate: Callable[[], None], before_send: Callable[[], None],
-                    rate_limited: Callable[[], None]):
+    def write_guard(
+        self,
+        revalidate: Callable[[], None],
+        before_send: Callable[[], None],
+        rate_limited: Callable[[], None],
+    ) -> Iterator[None]:
         """Workflow hooks keep delayed writes fresh and checkpoints accurate.
 
         A client is used by one command at a time. Revalidation may make GETs;
@@ -150,7 +157,7 @@ class YnabClient:
                 status, raw = exc.code, exc.read()
                 response_headers = dict(exc.headers.items()) if exc.headers else {}
                 exc.close()
-            except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
+            except (urllib.error.URLError, TimeoutError) as exc:
                 raise ApiError("The YNAB API request did not complete") from exc
             except OSError as exc:
                 raise ApiError("The YNAB API could not be reached") from exc
@@ -181,24 +188,31 @@ class YnabClient:
         try:
             parsed = json.loads(raw.decode("utf-8"))
             error = parsed.get("error", {}) if isinstance(parsed, dict) else {}
-            if status == 404 and isinstance(error, dict) and error.get("name") == "resource_not_found":
+            if (
+                status == 404
+                and isinstance(error, dict)
+                and error.get("name") == "resource_not_found"
+            ):
                 name = "resource_not_found"
         except (UnicodeDecodeError, json.JSONDecodeError):
             pass
         return ApiError("YNAB API request failed", status=status, error_name=name)
 
     def get_user(self) -> dict[str, Any]:
-        return self.request("GET", "/user")["data"]["user"]
+        return cast(dict[str, Any], self.request("GET", "/user")["data"]["user"])
 
     def get_scheduled_transactions(self, plan_id: str) -> list[dict[str, Any]]:
         data = self.request("GET", f"/plans/{_safe_id(plan_id)}/scheduled_transactions").get("data")
         if not isinstance(data, dict) or not isinstance(data.get("scheduled_transactions"), list):
             raise ValueError("Malformed scheduled transaction list response")
-        return data["scheduled_transactions"]
+        return cast(list[dict[str, Any]], data["scheduled_transactions"])
 
     def get_scheduled_transaction(self, plan_id: str, schedule_id: str) -> dict[str, Any]:
-        return self._scheduled_response(self.request(
-            "GET", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}"))
+        return self._scheduled_response(
+            self.request(
+                "GET", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}"
+            )
+        )
 
     @staticmethod
     def _scheduled_response(response: dict[str, Any]) -> dict[str, Any]:
@@ -209,38 +223,55 @@ class YnabClient:
         return record
 
     def create_scheduled_transaction(self, plan_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._scheduled_response(self.request(
-            "POST", f"/plans/{_safe_id(plan_id)}/scheduled_transactions",
-            body={"scheduled_transaction": payload}))
+        return self._scheduled_response(
+            self.request(
+                "POST",
+                f"/plans/{_safe_id(plan_id)}/scheduled_transactions",
+                body={"scheduled_transaction": payload},
+            )
+        )
 
-    def update_scheduled_transaction(self, plan_id: str, schedule_id: str,
-                                     payload: dict[str, Any]) -> dict[str, Any]:
-        return self._scheduled_response(self.request(
-            "PUT", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}",
-            body={"scheduled_transaction": payload}))
+    def update_scheduled_transaction(
+        self, plan_id: str, schedule_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._scheduled_response(
+            self.request(
+                "PUT",
+                f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}",
+                body={"scheduled_transaction": payload},
+            )
+        )
 
     def delete_scheduled_transaction(self, plan_id: str, schedule_id: str) -> dict[str, Any]:
-        return self._scheduled_response(self.request(
-            "DELETE", f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}"))
+        return self._scheduled_response(
+            self.request(
+                "DELETE",
+                f"/plans/{_safe_id(plan_id)}/scheduled_transactions/{_safe_id(schedule_id)}",
+            )
+        )
 
     def get_plans(self) -> list[dict[str, Any]]:
-        return self.request("GET", "/plans")["data"]["plans"]
+        return cast(list[dict[str, Any]], self.request("GET", "/plans")["data"]["plans"])
 
     def get_accounts(self, plan_id: str) -> list[dict[str, Any]]:
-        return self.request("GET", f"/plans/{_safe_id(plan_id)}/accounts")["data"]["accounts"]
+        return cast(
+            list[dict[str, Any]],
+            self.request("GET", f"/plans/{_safe_id(plan_id)}/accounts")["data"]["accounts"],
+        )
 
     def get_plan_settings(self, plan_id: str) -> dict[str, Any]:
-        return self.request("GET", f"/plans/{_safe_id(plan_id)}/settings")["data"]["settings"]
+        return cast(
+            dict[str, Any],
+            self.request("GET", f"/plans/{_safe_id(plan_id)}/settings")["data"]["settings"],
+        )
 
     def get_categories(self, plan_id: str) -> list[dict[str, Any]]:
         data = self.request("GET", f"/plans/{_safe_id(plan_id)}/categories").get("data")
         if not isinstance(data, dict) or not isinstance(data.get("category_groups"), list):
             raise ValueError("Malformed category groups response")
-        return data["category_groups"]
+        return cast(list[dict[str, Any]], data["category_groups"])
 
-    def create_category(
-        self, plan_id: str, *, name: str, category_group_id: str
-    ) -> dict[str, Any]:
+    def create_category(self, plan_id: str, *, name: str, category_group_id: str) -> dict[str, Any]:
         if not isinstance(name, str) or not name:
             raise ValueError("Category name is required")
         response = self.request(
@@ -255,20 +286,31 @@ class YnabClient:
         return category
 
     def get_payees(self, plan_id: str) -> list[dict[str, Any]]:
-        return self.request("GET", f"/plans/{_safe_id(plan_id)}/payees")["data"]["payees"]
+        return cast(
+            list[dict[str, Any]],
+            self.request("GET", f"/plans/{_safe_id(plan_id)}/payees")["data"]["payees"],
+        )
 
     def get_months(self, plan_id: str) -> list[dict[str, Any]]:
-        return self.request("GET", f"/plans/{_safe_id(plan_id)}/months")["data"]["months"]
+        return cast(
+            list[dict[str, Any]],
+            self.request("GET", f"/plans/{_safe_id(plan_id)}/months")["data"]["months"],
+        )
 
     def get_month(self, plan_id: str, month: str) -> dict[str, Any]:
-        return self.request(
-            "GET", f"/plans/{_safe_id(plan_id)}/months/{_safe_id(month)}"
-        )["data"]["month"]
+        return cast(
+            dict[str, Any],
+            self.request("GET", f"/plans/{_safe_id(plan_id)}/months/{_safe_id(month)}")["data"][
+                "month"
+            ],
+        )
 
-    def update_month_category(self, plan_id: str, month: str, category_id: str,
-                              budgeted: int) -> dict[str, Any]:
+    def update_month_category(
+        self, plan_id: str, month: str, category_id: str, budgeted: int
+    ) -> dict[str, Any]:
         return self.request(
-            "PATCH", f"/plans/{_safe_id(plan_id)}/months/{_safe_id(month)}/categories/{_safe_id(category_id)}",
+            "PATCH",
+            f"/plans/{_safe_id(plan_id)}/months/{_safe_id(month)}/categories/{_safe_id(category_id)}",
             body={"category": {"budgeted": budgeted}},
         )
 
@@ -289,7 +331,7 @@ class YnabClient:
                 "type": transaction_type,
             },
         )
-        return response["data"]["transactions"]
+        return cast(list[dict[str, Any]], response["data"]["transactions"])
 
     def get_transactions_by_account(
         self,
@@ -309,14 +351,14 @@ class YnabClient:
                 "type": transaction_type,
             },
         )
-        return response["data"]["transactions"]
+        return cast(list[dict[str, Any]], response["data"]["transactions"])
 
     def get_transaction(self, plan_id: str, transaction_id: str) -> dict[str, Any]:
         response = self.request(
             "GET",
             f"/plans/{_safe_id(plan_id)}/transactions/{_safe_id(transaction_id)}",
         )
-        return response["data"]["transaction"]
+        return cast(dict[str, Any], response["data"]["transaction"])
 
     def create_transaction(self, plan_id: str, transaction: dict[str, Any]) -> dict[str, Any]:
         return self.request(
@@ -349,7 +391,13 @@ def _safe_id(value: str) -> str:
     # IDs are opaque path segments. Posted recurring entries can retain an
     # underscore/date suffix; preserve it even if the transaction date changes.
     # Delimiters, percent escapes, dot segments and non-ASCII remain forbidden.
-    if (not isinstance(value, str) or not value
-            or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for character in value)):
+    if (
+        not isinstance(value, str)
+        or not value
+        or any(
+            character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+            for character in value
+        )
+    ):
         raise ValueError("An invalid resource id was provided")
     return value

@@ -264,7 +264,7 @@ def parse_row(
                 "shipment": data.get("Shipment", ""),
                 "delivery": data.get("Delivery", ""),
             }
-            for p, a in zip(positions, amounts)
+            for p, a in zip(positions, amounts, strict=True)
         ]
     except (KeyError, ValueError, TypeError) as exc:
         raise CliError(
@@ -314,7 +314,9 @@ def parse_items(
                 )
                 for a in amounts
             ]
-            extra = dict(zip(("memo", "shipment", "delivery"), optional))
+            if len(positions) != len(values):
+                raise ValueError("Item positions/amounts differ")
+            extra = dict(zip(("memo", "shipment", "delivery"), optional, strict=False))
             # Reuse the strict original unit decoder and its conservation checks.
             unit_rows = [
                 {
@@ -325,9 +327,9 @@ def parse_items(
                     "allocation_basis": basis,
                     **extra,
                 }
-                for p, a in zip(positions, values)
+                for p, a in zip(positions, values, strict=True)
             ]
-            if len(positions) != len(values) or not unit_rows:
+            if not unit_rows:
                 raise ValueError("Item positions/amounts differ")
             result.extend(
                 parse_row(

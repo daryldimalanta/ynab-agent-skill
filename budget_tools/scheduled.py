@@ -9,7 +9,7 @@ import copy
 import hashlib
 import json
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any
 
 from budget_tools import utils
@@ -62,7 +62,7 @@ ATTEMPTED = {"applying", "uncertain", "verification_pending", "verification_fail
 
 
 def utc_today() -> date:
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 def iso_date(value: Any) -> str:

@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from budget_tools import categories
 from budget_tools.api import ApiError, YnabClient
@@ -15,7 +16,7 @@ Record = dict[str, Any]
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def require_category_draft(draft: Record) -> None:

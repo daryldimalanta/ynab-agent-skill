@@ -32,14 +32,13 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "F", "B905", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["F401", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
+"validation/*.py" = ["F401", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["budget_tools/errors.py", "budget_tools/transaction_workflow.py",
-         "budget_tools/purchases.py", "budget_tools/purchase_memos.py", "budget_tools/purchase_workflow.py",
-         "budget_tools/scheduled.py", "budget_tools/scheduled_workflow.py",
-         "budget_tools/categories.py", "budget_tools/category_workflow.py",
-         "budget_tools/preferences.py"]
-follow_imports = "silent"
+files = ["budget_tools"]
 strict = true

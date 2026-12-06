@@ -188,9 +188,13 @@ def cmd_budgets(args: argparse.Namespace, store: StateStore) -> None:
     if args.budgets_command == "months":
         client = utils._client()
         months = client.get_months(plan_id)
-        utils._json_output({"plan_id": plan_id, "currency_format": client.get_plan_settings(plan_id)["currency_format"],
-                      "months": [planning.month_summary(m) for m in months
-                                                    if not m.get("deleted")]})
+        utils._json_output(
+            {
+                "plan_id": plan_id,
+                "currency_format": client.get_plan_settings(plan_id)["currency_format"],
+                "months": [planning.month_summary(m) for m in months if not m.get("deleted")],
+            }
+        )
         return
     month = planning.month_key(args.month)
     if args.budgets_command == "get":
@@ -201,10 +205,14 @@ def cmd_budgets(args: argparse.Namespace, store: StateStore) -> None:
         amount = _milliunits(args.assigned[1:] if negative else args.assigned, outflow=negative)
         relative = False
     else:
-        amount = _milliunits(args.increase if args.increase is not None else args.decrease,
-                            outflow=args.decrease is not None)
+        amount = _milliunits(
+            args.increase if args.increase is not None else args.decrease,
+            outflow=args.decrease is not None,
+        )
         relative = True
-    draft = planning.create_draft(utils._client(), store, month, args.category, amount, relative=relative)
+    draft = planning.create_draft(
+        utils._client(), store, month, args.category, amount, relative=relative
+    )
     utils._json_output(_draft_public(draft))
 
 
@@ -229,16 +237,32 @@ def cmd_purchases(args: argparse.Namespace, store: StateStore) -> None:
 
     command = args.purchases_command
     if command == "list":
-        utils._json_output([{k: r.get(k) for k in ("id", "status", "generation", "remaining", "inflight_draft_id")}
-                           for r in store.list_purchases()])
+        utils._json_output(
+            [
+                {
+                    k: r.get(k)
+                    for k in ("id", "status", "generation", "remaining", "inflight_draft_id")
+                }
+                for r in store.list_purchases()
+            ]
+        )
         return
     if command == "get":
         record = store.load_purchase(args.purchase_id)
-        utils._json_output({"id": record["id"], "model": record["model"], "status": record["status"],
-            "generation": record["generation"], "remaining": record["remaining"],
-            "pending_transaction_id": record["pending"]["id"] if record.get("pending") else None,
-            "actuals": [{"id": a["id"], "units": a["units"]} for a in record["actuals"]],
-            "inflight_draft_id": record.get("inflight_draft_id")})
+        utils._json_output(
+            {
+                "id": record["id"],
+                "model": record["model"],
+                "status": record["status"],
+                "generation": record["generation"],
+                "remaining": record["remaining"],
+                "pending_transaction_id": record["pending"]["id"]
+                if record.get("pending")
+                else None,
+                "actuals": [{"id": a["id"], "units": a["units"]} for a in record["actuals"]],
+                "inflight_draft_id": record.get("inflight_draft_id"),
+            }
+        )
         return
     if command == "cancel-draft":
         utils._json_output(purchases.cancel_draft(store, args.draft_id, args.confirm))
@@ -246,36 +270,68 @@ def cmd_purchases(args: argparse.Namespace, store: StateStore) -> None:
     _selected_plan(store)
     client = utils._client()
     if command in {"preview", "draft-create"}:
-        result = purchases.draft_create(client, store, read_private_json(Path(args.proposal)), preview=command == "preview")
+        result = purchases.draft_create(
+            client, store, read_private_json(Path(args.proposal)), preview=command == "preview"
+        )
     elif command == "draft-reconcile":
-        result = purchases.draft_reconcile(client, store, args.purchase_id, read_private_json(Path(args.proposal)))
+        result = purchases.draft_reconcile(
+            client, store, args.purchase_id, read_private_json(Path(args.proposal))
+        )
     elif command == "inspect":
-        result = purchases.inspect(client, store, args.purchase_id, since=args.since, until=args.until)
+        result = purchases.inspect(
+            client, store, args.purchase_id, since=args.since, until=args.until
+        )
     elif command == "recover":
-        result = purchases.recover(client, store, args.transaction_id, args.account, since=args.since, until=args.until)
+        result = purchases.recover(
+            client, store, args.transaction_id, args.account, since=args.since, until=args.until
+        )
     elif command == "draft-finalize":
-        result = purchases.draft_finalize(client, store, args.transaction_id, args.account, args.evidence, since=args.since, until=args.until)
+        result = purchases.draft_finalize(
+            client,
+            store,
+            args.transaction_id,
+            args.account,
+            args.evidence,
+            since=args.since,
+            until=args.until,
+        )
     elif command == "draft-adopt":
-        result = purchases.draft_adopt(client, store, args.transaction_id, args.account, args.evidence, since=args.since, until=args.until)
+        result = purchases.draft_adopt(
+            client,
+            store,
+            args.transaction_id,
+            args.account,
+            args.evidence,
+            since=args.since,
+            until=args.until,
+        )
     elif command == "draft-resume":
         result = purchases.draft_resume(client, store, args.draft_id, args.evidence)
     elif command == "recover-step":
-        result = purchases.recover_step(client, store, args.draft_id, args.step, args.transaction_id, args.evidence)
+        result = purchases.recover_step(
+            client, store, args.draft_id, args.step, args.transaction_id, args.evidence
+        )
     else:
         raise CliError("Unsupported purchases command")
-    utils._json_output(_draft_public(result) if result.get("workflow") == "purchase_batch" else result)
+    utils._json_output(
+        _draft_public(result) if result.get("workflow") == "purchase_batch" else result
+    )
 
 
 def cmd_scheduled(args: argparse.Namespace, store: StateStore) -> None:
     command = args.scheduled_command
     if command == "cancel-draft":
-        result = scheduled_workflow.execute(store, args.draft_id, client_factory=utils._client, command="cancel")
+        result = scheduled_workflow.execute(
+            store, args.draft_id, client_factory=utils._client, command="cancel"
+        )
         utils._json_output(_draft_public(result))
         return
     plan = _selected_plan(store)
     client = utils._client()
     if command == "list":
-        result = scheduled.read_list(client, plan, account=args.account, since=args.since, until=args.until, limit=args.limit)
+        result = scheduled.read_list(
+            client, plan, account=args.account, since=args.since, until=args.until, limit=args.limit
+        )
     elif command == "get":
         result = scheduled.read_one(client, plan, args.schedule_id)
     elif command == "draft-recreate":
@@ -284,7 +340,7 @@ def cmd_scheduled(args: argparse.Namespace, store: StateStore) -> None:
         action = command.removeprefix("draft-")
         changes: dict[str, Any] = {}
         if action == "create":
-            changes = {"payee_id":None, "category_id":None, "memo":None, "flag_color":None}
+            changes = {"payee_id": None, "category_id": None, "memo": None, "flag_color": None}
         if action != "delete":
             for field in ("date", "frequency", "memo"):
                 if getattr(args, field, None) is not None:
@@ -302,14 +358,24 @@ def cmd_scheduled(args: argparse.Namespace, store: StateStore) -> None:
             if args.no_payee:
                 changes["payee_id"] = None
             if args.outflow is not None or args.inflow is not None:
-                changes["amount"] = _milliunits(args.outflow if args.outflow is not None else args.inflow, outflow=args.outflow is not None)
+                changes["amount"] = _milliunits(
+                    args.outflow if args.outflow is not None else args.inflow,
+                    outflow=args.outflow is not None,
+                )
             if args.clear_memo:
                 changes["memo"] = None
             if args.flag is not None or args.clear_flag:
                 changes["flag_color"] = None if args.clear_flag else args.flag
-        result = scheduled.create_draft(client, store, action, changes,
-            schedule_id=getattr(args, "schedule_id", None), account=args.account,
-            reason=getattr(args, "reason", None), duplicate_reason=getattr(args, "duplicate_reason", None))
+        result = scheduled.create_draft(
+            client,
+            store,
+            action,
+            changes,
+            schedule_id=getattr(args, "schedule_id", None),
+            account=args.account,
+            reason=getattr(args, "reason", None),
+            duplicate_reason=getattr(args, "duplicate_reason", None),
+        )
     utils._json_output(_draft_public(result) if command.startswith("draft-") else result)
 
 
@@ -332,7 +398,9 @@ def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
             getattr(args, "confirm_protected", None) is not None
             or getattr(args, "confirm_adopt", None) is not None
         ):
-            raise CliError("Category drafts cannot use posted-transaction or purchase confirmations")
+            raise CliError(
+                "Category drafts cannot use posted-transaction or purchase confirmations"
+            )
         result = category_workflow.execute(
             store,
             args.draft_id,
@@ -343,34 +411,69 @@ def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
         utils._json_output(_draft_public(result))
         return
 
-    if draft.get("workflow") == "scheduled_transactions" or str(draft.get("operation", "")).startswith("scheduled_"):
-        if getattr(args, "confirm_protected", None) is not None or getattr(args, "confirm_adopt", None) is not None:
-            raise CliError("Schedule drafts cannot use posted-transaction or purchase confirmations")
-        result = scheduled_workflow.execute(store, args.draft_id, client_factory=utils._client,
-            command=command, confirm=getattr(args, "confirm", None))
+    if draft.get("workflow") == "scheduled_transactions" or str(
+        draft.get("operation", "")
+    ).startswith("scheduled_"):
+        if (
+            getattr(args, "confirm_protected", None) is not None
+            or getattr(args, "confirm_adopt", None) is not None
+        ):
+            raise CliError(
+                "Schedule drafts cannot use posted-transaction or purchase confirmations"
+            )
+        result = scheduled_workflow.execute(
+            store,
+            args.draft_id,
+            client_factory=utils._client,
+            command=command,
+            confirm=getattr(args, "confirm", None),
+        )
         utils._json_output(_draft_public(result))
         return
 
     if draft.get("workflow") == "purchase_batch":
         from budget_tools import purchase_workflow
+
         if getattr(args, "confirm_protected", None) is not None:
             raise CliError("Purchase batches cannot authorize protected deletion")
-        utils._json_output(purchase_workflow.execute(store, args.draft_id, client_factory=utils._client,
-            command=command, confirm=getattr(args, "confirm", None), confirm_adopt=getattr(args, "confirm_adopt", None)))
+        utils._json_output(
+            purchase_workflow.execute(
+                store,
+                args.draft_id,
+                client_factory=utils._client,
+                command=command,
+                confirm=getattr(args, "confirm", None),
+                confirm_adopt=getattr(args, "confirm_adopt", None),
+            )
+        )
         return
 
     if draft.get("operation") == "budget_assign":
         if command == "resume":
-            raise CliError("Budget drafts cannot be resumed; reconcile an attempted assignment without replaying it")
-        utils._json_output(planning.execute(store, args.draft_id, client_factory=utils._client,
-                                     confirm=getattr(args, "confirm", None), reconcile=command == "reconcile"))
+            raise CliError(
+                "Budget drafts cannot be resumed; reconcile an attempted assignment without replaying it"
+            )
+        utils._json_output(
+            planning.execute(
+                store,
+                args.draft_id,
+                client_factory=utils._client,
+                confirm=getattr(args, "confirm", None),
+                reconcile=command == "reconcile",
+            )
+        )
         return
 
-    utils._json_output(transaction_workflow.execute(
-        store, args.draft_id, client_factory=utils._client,
-        command=command, confirm=getattr(args, "confirm", None),
-        confirm_protected=getattr(args, "confirm_protected", None),
-    ))
+    utils._json_output(
+        transaction_workflow.execute(
+            store,
+            args.draft_id,
+            client_factory=utils._client,
+            command=command,
+            confirm=getattr(args, "confirm", None),
+            confirm_protected=getattr(args, "confirm_protected", None),
+        )
+    )
 
 
 def cmd_preferences(args: argparse.Namespace, store: StateStore) -> int:
@@ -421,7 +524,9 @@ def _add_mutation_fields(parser: argparse.ArgumentParser, *, create: bool) -> No
 
 
 def _add_setup_parsers(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    terms = commands.add_parser("terms", help="Review and acknowledge the required third-party notice")
+    terms = commands.add_parser(
+        "terms", help="Review and acknowledge the required third-party notice"
+    )
     terms_commands = terms.add_subparsers(dest="terms_command", required=True)
     terms_commands.add_parser("status")
     terms_commands.add_parser("acknowledge")
@@ -616,7 +721,9 @@ def _add_transactions_parser(commands: argparse._SubParsersAction[argparse.Argum
     )
     delete_parser.add_argument("transaction_id")
     delete_parser.add_argument("--account", required=True, help="Exact account name or id")
-    delete_parser.add_argument("--reason", required=True, help="Explicit purpose of deleting this record")
+    delete_parser.add_argument(
+        "--reason", required=True, help="Explicit purpose of deleting this record"
+    )
     delete_parser.add_argument(
         "--allow-protected",
         action="store_true",
@@ -637,7 +744,9 @@ def _add_purchases_parser(commands: argparse._SubParsersAction[argparse.Argument
     purchase_get.add_argument("purchase_id")
     for name in ("preview", "draft-create"):
         subparser = purchase_commands.add_parser(name)
-        subparser.add_argument("--proposal", required=True, help="Private extracted order evidence JSON")
+        subparser.add_argument(
+            "--proposal", required=True, help="Private extracted order evidence JSON"
+        )
     correction = purchase_commands.add_parser("draft-reconcile")
     correction.add_argument("purchase_id")
     correction.add_argument("--proposal", required=True)
@@ -813,5 +922,3 @@ def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-

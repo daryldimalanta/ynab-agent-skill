@@ -10,10 +10,11 @@ the module so tests can replace them in one place. This module must not import
 
 from __future__ import annotations
 
-import hashlib
-import json
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
+import hashlib
+import json
 from typing import Any
 
 from budget_tools.api import YnabClient
@@ -27,9 +28,11 @@ from budget_tools.state import StateStore
 def _json_output(value: Any) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False))
 
+
 def _client() -> YnabClient:
     token = read_access_token()
     return YnabClient(token, rate_limiter=RateLimiter(StateStore(), token))
+
 
 def _parse_iso_date(value: str, *, allow_future: bool = False) -> str:
     try:
@@ -37,8 +40,11 @@ def _parse_iso_date(value: str, *, allow_future: bool = False) -> str:
     except ValueError as exc:
         raise CliError(f"Invalid ISO date: {value}") from exc
     if not allow_future and parsed > date.today():
-        raise CliError("Future dates require the scheduled-transactions API and are not supported here")
+        raise CliError(
+            "Future dates require the scheduled-transactions API and are not supported here"
+        )
     return parsed.isoformat()
+
 
 def _milliunits(value: str, *, outflow: bool) -> int:
     try:
@@ -52,6 +58,7 @@ def _milliunits(value: str, *, outflow: bool) -> int:
     # Reject nonzero digits beyond milliunit precision before constructing a ratio.
     # Trailing zeroes remain accepted; very small exponents cannot create huge integers.
     parts = amount.as_tuple()
+    assert isinstance(parts.exponent, int)
     excess_digits = max(0, -parts.exponent - 3)
     if excess_digits and any(parts.digits[-excess_digits:]):
         raise CliError("Currency amounts may have at most three decimal places")
@@ -60,6 +67,7 @@ def _milliunits(value: str, *, outflow: bool) -> int:
     if remainder:
         raise CliError("Currency amount cannot be represented in YNAB milliunits")
     return -result if outflow else result
+
 
 def _currency_string(milliunits: Any) -> str | None:
     if not isinstance(milliunits, int):
@@ -71,12 +79,13 @@ def _currency_string(milliunits: Any) -> str | None:
         return f"{sign}{whole}.{fraction:03d}".rstrip("0")
     return f"{sign}{whole}"
 
+
 def _resolve_named_resource(
     records: list[dict[str, Any]],
     reference: str,
     *,
     kind: str,
-    active_predicate,
+    active_predicate: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any]:
     for record in records:
         if record.get("id") == reference:
@@ -103,6 +112,7 @@ def _resolve_named_resource(
         raise CliError(f"Multiple {kind} records exactly matched {reference!r}; use an id")
     return matches[0]
 
+
 def _resolve_account(client: YnabClient, plan_id: str, reference: str) -> dict[str, Any]:
     return _resolve_named_resource(
         client.get_accounts(plan_id),
@@ -110,6 +120,7 @@ def _resolve_account(client: YnabClient, plan_id: str, reference: str) -> dict[s
         kind="account",
         active_predicate=lambda item: not item.get("deleted") and not item.get("closed"),
     )
+
 
 def _category_records(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     records = []
@@ -124,11 +135,23 @@ def _category_records(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
             records.append(item)
     return records
 
+
 def _resolve_category(client: YnabClient, plan_id: str, reference: str) -> dict[str, Any]:
     records = _category_records(client.get_categories(plan_id))
-    def unusable(record):
-        return any(record.get(field) for field in (
-            "deleted", "hidden", "internal", "group_hidden", "group_deleted", "group_internal"))
+
+    def unusable(record: dict[str, Any]) -> bool:
+        return any(
+            record.get(field)
+            for field in (
+                "deleted",
+                "hidden",
+                "internal",
+                "group_hidden",
+                "group_deleted",
+                "group_internal",
+            )
+        )
+
     for record in records:
         if record.get("id") == reference:
             if unusable(record):
@@ -150,8 +173,7 @@ def _resolve_category(client: YnabClient, plan_id: str, reference: str) -> dict[
         matches = [
             item
             for item in records
-            if not unusable(item)
-            and str(item.get("name", "")).casefold() == reference.casefold()
+            if not unusable(item) and str(item.get("name", "")).casefold() == reference.casefold()
         ]
     if not matches:
         raise CliError(f"No active category exactly matched {reference!r}")
@@ -164,6 +186,7 @@ def _resolve_category(client: YnabClient, plan_id: str, reference: str) -> dict[
         raise CliError("Credit Card Payment categories cannot be assigned to transactions")
     return match
 
+
 def _resolve_payee(client: YnabClient, plan_id: str, reference: str) -> dict[str, Any]:
     return _resolve_named_resource(
         client.get_payees(plan_id),
@@ -172,10 +195,13 @@ def _resolve_payee(client: YnabClient, plan_id: str, reference: str) -> dict[str
         active_predicate=lambda item: not item.get("deleted"),
     )
 
+
 def _require_missing_payee(client: YnabClient, plan_id: str, name: str) -> None:
     """A new-name draft must never silently select an existing or transfer payee."""
     if not name or name != name.strip() or len(name) > 500 or not name.isprintable():
-        raise CliError("New payee name must be 1-500 printable characters without surrounding whitespace")
+        raise CliError(
+            "New payee name must be 1-500 printable characters without surrounding whitespace"
+        )
     if name.casefold().startswith("transfer:"):
         raise CliError("Receipt creation does not support transfer payees")
     for payee in client.get_payees(plan_id):
@@ -186,20 +212,29 @@ def _require_missing_payee(client: YnabClient, plan_id: str, name: str) -> None:
                 "Resolve the exact existing non-transfer payee and review a fresh draft using --payee."
             )
 
+
 def _new_payee_name(draft: dict[str, Any]) -> str | None:
     if draft.get("operation") in {"receipt_create", "update"}:
-        return draft["payload"].get("payee_name")
+        name = draft["payload"].get("payee_name")
+        return name if isinstance(name, str) else None
     return None
+
 
 def _record_created_payee(draft: dict[str, Any], saved: dict[str, Any]) -> None:
     """Pin API-assigned identity as recovery progress; never change reviewed intent."""
     payee_id = saved.get("payee_id")
-    if (_new_payee_name(draft) is not None and not draft.get("resolved_payee_id")
-            and isinstance(payee_id, str) and payee_id.strip()):
+    if (
+        _new_payee_name(draft) is not None
+        and not draft.get("resolved_payee_id")
+        and isinstance(payee_id, str)
+        and payee_id.strip()
+    ):
         draft["resolved_payee_id"] = payee_id
+
 
 def _require_api_ready(store: StateStore) -> None:
     store.require_terms_acknowledged()
+
 
 def _selected_plan(store: StateStore) -> str:
     _require_api_ready(store)
@@ -215,8 +250,10 @@ def _fingerprint(transaction: dict[str, Any]) -> str:
 
 
 def _transaction_invariants(transaction: dict[str, Any]) -> dict[str, Any]:
-    return {field: transaction.get(field, False if field == "deleted" else None)
-            for field in FINGERPRINT_FIELDS}
+    return {
+        field: transaction.get(field, False if field == "deleted" else None)
+        for field in FINGERPRINT_FIELDS
+    }
 
 
 def _canonical_subtransactions(value: Any) -> list[tuple[Any, Any, Any, Any]]:
@@ -230,8 +267,10 @@ def _canonical_subtransactions(value: Any) -> list[tuple[Any, Any, Any, Any]]:
         raise CliError("Malformed split data cannot be verified")
     entries = [
         (
-            item.get("amount"), item.get("category_id"),
-            item.get("payee_id"), item.get("memo"),
+            item.get("amount"),
+            item.get("category_id"),
+            item.get("payee_id"),
+            item.get("memo"),
         )
         for item in value
         if isinstance(item, dict) and not item.get("deleted")
@@ -282,14 +321,19 @@ def _draft_public(draft: dict[str, Any]) -> dict[str, Any]:
             "warning": "Review exact amounts, dates, categories and memos. Replacement temporarily duplicates estimates until verified deletion.",
         }
         result["progress"] = draft.get("progress", {})
-        result["resume_command"] = f"ynab-agent-skill drafts resume {draft.get('id')} --confirm {draft.get('id')}"
+        result["resume_command"] = (
+            f"ynab-agent-skill drafts resume {draft.get('id')} --confirm {draft.get('id')}"
+        )
         if draft.get("operation") == "purchase_adopt":
             target = draft["proposal"]["recovered"]["pending"]["id"]
             result["apply_command"] += f" --confirm-adopt {target}"
             result["resume_command"] += f" --confirm-adopt {target}"
     if draft.get("workflow") == "scheduled_transactions":
-        result["schedule_review"] = {"intent": draft.get("proposal"), "before": draft.get("before_detail"),
-                                     "payload": draft.get("payload")}
+        result["schedule_review"] = {
+            "intent": draft.get("proposal"),
+            "before": draft.get("before_detail"),
+            "payload": draft.get("payload"),
+        }
         result["verification"] = draft.get("verification")
         result["readback"] = draft.get("readback")
         result["result_id"] = draft.get("result_id")

@@ -13,8 +13,9 @@ import re
 import stat
 import subprocess
 import uuid
-from contextlib import contextmanager
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,21 @@ from typing import Any
 APP_DIR_NAME = "Budget Tools for YNAB"
 TERMS_VERSION = "ynab-third-party-notice-v1"
 # Seal reviewed intent, not operational progress such as status or readback results.
-REVIEW_FIELDS = ("id", "operation", "workflow", "created_at", "plan_id", "payload",
-                "proposal", "before_fingerprint", "before_invariants", "before_summary",
-                "before_detail", "changes", "summary")
+REVIEW_FIELDS = (
+    "id",
+    "operation",
+    "workflow",
+    "created_at",
+    "plan_id",
+    "payload",
+    "proposal",
+    "before_fingerprint",
+    "before_invariants",
+    "before_summary",
+    "before_detail",
+    "changes",
+    "summary",
+)
 
 
 class StateError(RuntimeError):
@@ -63,7 +76,9 @@ def _local_path(path: Path) -> Path:
         path = Path("/private/tmp") / path.relative_to("/tmp")
     roots = (Path.home() / "Library", Path("/private/tmp"))
     if not any(path == root or root in path.parents for root in roots):
-        raise StateError("State must remain in the local user Library or a local temporary directory")
+        raise StateError(
+            "State must remain in the local user Library or a local temporary directory"
+        )
     return path
 
 
@@ -71,9 +86,7 @@ def assert_local_storage(path: Path) -> None:
     """Check cached mount metadata lexically; never resolve unrelated mounts."""
     probe = _local_path(path)
     try:
-        result = subprocess.run(
-            ["/sbin/mount"], check=False, capture_output=True, text=True
-        )
+        result = subprocess.run(["/sbin/mount"], check=False, capture_output=True, text=True)
     except OSError as exc:
         raise StateError("Could not verify the state directory's underlying filesystem") from exc
     if result.returncode != 0:
@@ -86,10 +99,11 @@ def assert_local_storage(path: Path) -> None:
         if not match:
             continue
         mountpoint = Path(match.group(1).replace("\\040", " "))
-        if probe == mountpoint or mountpoint in probe.parents:
-            if selected_mount is None or len(str(mountpoint)) > len(str(selected_mount)):
-                selected_mount = mountpoint
-                selected_type = match.group(2).lower()
+        if (probe == mountpoint or mountpoint in probe.parents) and (
+            selected_mount is None or len(str(mountpoint)) > len(str(selected_mount))
+        ):
+            selected_mount = mountpoint
+            selected_type = match.group(2).lower()
 
     if selected_mount is None or selected_type is None:
         raise StateError("Could not determine the state directory's underlying filesystem")
@@ -98,7 +112,7 @@ def assert_local_storage(path: Path) -> None:
 
 
 @contextmanager
-def _directory(path: Path, *, create: bool = False, private: bool = False):
+def _directory(path: Path, *, create: bool = False, private: bool = False) -> Iterator[int]:
     """Walk pinned directory descriptors; never follow a directory symlink."""
     path = _local_path(path)
     assert_local_storage(path)
@@ -111,10 +125,8 @@ def _directory(path: Path, *, create: bool = False, private: bool = False):
             except FileNotFoundError:
                 if not create:
                     raise
-                try:
+                with suppress(FileExistsError):
                     os.mkdir(component, mode=0o700, dir_fd=descriptor)
-                except FileExistsError:
-                    pass
                 child = os.open(component, flags, dir_fd=descriptor)
             os.close(descriptor)
             descriptor = child
@@ -138,7 +150,7 @@ def _private_file(info: os.stat_result) -> None:
 
 
 @contextmanager
-def _open_private(path: Path, flags: int):
+def _open_private(path: Path, flags: int) -> Iterator[int]:
     path = _local_path(path)
     assert_local_storage(path)
     with _directory(path.parent) as parent:
@@ -165,6 +177,7 @@ class StateStore:
     Atomic file replacement does not serialize a whole workflow. Callers must
     hold exclusive_lock across a read/modify/write sequence when concurrency matters.
     """
+
     def __init__(self, root: Path | None = None) -> None:
         self.root = _local_path(root or default_state_root())
         assert_local_storage(self.root)
@@ -181,7 +194,7 @@ class StateStore:
                 pass
 
     @contextmanager
-    def exclusive_lock(self, scope: str):
+    def exclusive_lock(self, scope: str) -> Iterator[None]:
         """Serialize cooperating local callers using the same state root and scope.
 
         Keep the lock file after release; deleting it could let concurrent callers
@@ -232,7 +245,9 @@ class StateStore:
         config = self.load_config()
         plan_id = config.get("plan_id")
         if not isinstance(plan_id, str) or not plan_id:
-            raise StateError("No plan is selected. Run: ynab-agent-skill plans list, then ynab-agent-skill plans use PLAN_ID")
+            raise StateError(
+                "No plan is selected. Run: ynab-agent-skill plans list, then ynab-agent-skill plans use PLAN_ID"
+            )
         return plan_id
 
     def draft_path(self, draft_id: str) -> Path:
@@ -310,7 +325,11 @@ class StateStore:
 
     def load_purchase(self, purchase_id: str) -> dict[str, Any]:
         record = self._read_json(self.purchase_path(purchase_id))
-        if record.get("id") != purchase_id or type(record.get("schema_version")) is not int or record["schema_version"] != 1:
+        if (
+            record.get("id") != purchase_id
+            or type(record.get("schema_version")) is not int
+            or record["schema_version"] != 1
+        ):
             raise StateError("Invalid purchase ledger identity/version")
         return record
 
@@ -318,8 +337,13 @@ class StateStore:
         self.ensure()
         with _directory(self.purchases_dir, create=True, private=True) as directory:
             try:
-                _private_file(os.stat(self.purchase_path(purchase_id).name, dir_fd=directory,
-                                      follow_symlinks=False))
+                _private_file(
+                    os.stat(
+                        self.purchase_path(purchase_id).name,
+                        dir_fd=directory,
+                        follow_symlinks=False,
+                    )
+                )
             except FileNotFoundError:
                 return False
         return True
@@ -353,18 +377,27 @@ class StateStore:
         the restoration authority; Markdown is a readable redundant record.
         """
         self.ensure()
-        header = ("# YNAB deletion history\n\n"
-                  "Private shared record for agents using this state root. Do not publish.\n"
-                  "Recreation requires a reviewed draft and creates a new transaction ID; "
-                  "import links and reconciliation history cannot be restored.\n\n")
-        with _open_private(self.deletion_history_path, os.O_RDWR | os.O_CREAT | os.O_APPEND) as descriptor:
+        header = (
+            "# YNAB deletion history\n\n"
+            "Private shared record for agents using this state root. Do not publish.\n"
+            "Recreation requires a reviewed draft and creates a new transaction ID; "
+            "import links and reconciliation history cannot be restored.\n\n"
+        )
+        with _open_private(
+            self.deletion_history_path, os.O_RDWR | os.O_CREAT | os.O_APPEND
+        ) as descriptor:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             try:
                 text = header if os.fstat(descriptor).st_size == 0 else ""
                 if record is not None:
-                    text += "## Deletion event\n\n" + "\n".join(
-                        "    " + line for line in json.dumps(record, indent=2, sort_keys=True).splitlines()
-                    ) + "\n\n"
+                    text += (
+                        "## Deletion event\n\n"
+                        + "\n".join(
+                            "    " + line
+                            for line in json.dumps(record, indent=2, sort_keys=True).splitlines()
+                        )
+                        + "\n\n"
+                    )
                 remaining = memoryview(text.encode("utf-8"))
                 while remaining:
                     written = os.write(descriptor, remaining)
@@ -378,7 +411,7 @@ class StateStore:
 
     @staticmethod
     def now() -> str:
-        return datetime.now(timezone.utc).isoformat()
+        return datetime.now(UTC).isoformat()
 
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any]:
@@ -395,13 +428,15 @@ class StateStore:
         path = _local_path(path)
         assert_local_storage(path)
         with _directory(path.parent, private=True) as parent:
-            try:
+            with suppress(FileNotFoundError):
                 _private_file(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
-            except FileNotFoundError:
-                pass
             temporary = f".{path.name}.{uuid.uuid4().hex}"
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                 0o600, dir_fd=parent)
+            descriptor = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent,
+            )
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                     handle.write(serialized)
@@ -417,10 +452,8 @@ class StateStore:
                 # checkpoints are not dependent only on an in-memory rename.
                 os.fsync(parent)
             finally:
-                try:
+                with suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=parent)
-                except FileNotFoundError:
-                    pass
 
 
 def read_private_json(path: Path, *, maximum_bytes: int = 1_000_000) -> dict[str, Any]:

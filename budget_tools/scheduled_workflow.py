@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from budget_tools import scheduled
 from budget_tools.api import ApiError, YnabClient
@@ -16,7 +17,7 @@ OPERATIONS = {"scheduled_create", "scheduled_update", "scheduled_delete"}
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def require_schedule(draft: Record) -> None:

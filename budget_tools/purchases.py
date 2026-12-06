@@ -16,7 +16,7 @@ from budget_tools.api import ApiError, YnabClient
 from budget_tools.errors import CliError
 from budget_tools.receipts import decimal_to_milliunits
 from budget_tools.state import StateStore
-from budget_tools.transactions import _transaction_detail, _transaction_summary, _verification
+from budget_tools.transactions import _transaction_detail, _transaction_summary
 from budget_tools.utils import (
     _canonical_subtransactions,
     _currency_string,
@@ -178,16 +178,15 @@ def validate(proposal: dict[str, Any], client: YnabClient, store: StateStore) ->
             }
     require_total(units, total)
     components = proposal.get("components")
-    if components is not None:
-        if (
-            not isinstance(components, list)
-            or sum(
-                decimal_to_milliunits(c.get("amount"), field="component", decimal_digits=digits)
-                for c in components
-            )
-            != total
-        ):
-            raise CliError("Signed order components do not reconcile")
+    if components is not None and (
+        not isinstance(components, list)
+        or sum(
+            decimal_to_milliunits(c.get("amount"), field="component", decimal_digits=digits)
+            for c in components
+        )
+        != total
+    ):
+        raise CliError("Signed order components do not reconcile")
     model = {
         "schema_version": 1,
         "id": stable,

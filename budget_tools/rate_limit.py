@@ -10,8 +10,9 @@ import math
 import re
 import sys
 import time
+from collections.abc import Callable, Mapping
 from email.utils import parsedate_to_datetime
-from typing import Callable, Mapping
+from typing import Any
 
 from budget_tools.state import StateError, StateStore
 
@@ -23,8 +24,11 @@ MARGIN = 1.0
 def _number(value: object) -> bool:
     # Bounded comparisons reject NaN/infinity and enormous corrupt JSON integers
     # without converting the latter to a float (which could itself overflow).
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and 0 <= value <= 253_402_300_799)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 <= value <= 253_402_300_799
+    )
 
 
 class RateLimiter:
@@ -35,10 +39,15 @@ class RateLimiter:
     other clients; unknown request ages are conservatively charged for a full hour.
     """
 
-    def __init__(self, store: StateStore, token: str, *,
-                 clock: Callable[[], float] = time.time,
-                 sleep: Callable[[float], None] = time.sleep,
-                 notify: Callable[[str], None] | None = None):
+    def __init__(
+        self,
+        store: StateStore,
+        token: str,
+        *,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        notify: Callable[[str], None] | None = None,
+    ):
         self.store = store
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         self.path = store.root / f"rate-limit-{digest}.json"
@@ -47,17 +56,20 @@ class RateLimiter:
         self.sleep = sleep
         self.notify = notify or (lambda message: print(message, file=sys.stderr, flush=True))
 
-    def _load(self, now: float) -> dict:
+    def _load(self, now: float) -> dict[str, Any]:
         # Missing is normal on first use; unsafe/corrupt existing files fail closed.
         state = self.store.load_rate_limit(self.path)
         if state is None:
             state = {"version": 1, "requests": [], "blocked_until": 0, "last_seen": now}
-        if (type(state.get("version")) is not int or state["version"] != 1
-                or not isinstance(state.get("requests"), list)
-                or len(state["requests"]) > LIMIT
-                or not all(_number(t) for t in state["requests"])
-                or not _number(state.get("blocked_until"))
-                or not _number(state.get("last_seen"))):
+        if (
+            type(state.get("version")) is not int
+            or state["version"] != 1
+            or not isinstance(state.get("requests"), list)
+            or len(state["requests"]) > LIMIT
+            or not all(_number(t) for t in state["requests"])
+            or not _number(state.get("blocked_until"))
+            or not _number(state.get("last_seen"))
+        ):
             raise StateError("Invalid rate-limit state; preserve it for diagnosis before retrying")
         # A backwards clock must not discard previously charged requests.
         if now < state["last_seen"]:
@@ -85,7 +97,9 @@ class RateLimiter:
             if not delay:
                 return waited
             if not announced:
-                self.notify(f"YNAB rate limit: waiting about {math.ceil(delay)} seconds; will continue automatically.")
+                self.notify(
+                    f"YNAB rate limit: waiting about {math.ceil(delay)} seconds; will continue automatically."
+                )
                 announced = True
             waited = True
             # Interruptible and bounded; re-read state because other processes may extend cooldown.
@@ -96,7 +110,9 @@ class RateLimiter:
         with self.store.exclusive_lock(self.scope):
             now = self.clock()
             state = self._load(now)
-            count = re.fullmatch(r"\s*([0-9]{1,10})\s*/\s*([0-9]{1,10})\s*", normalized.get("x-rate-limit", ""))
+            count = re.fullmatch(
+                r"\s*([0-9]{1,10})\s*/\s*([0-9]{1,10})\s*", normalized.get("x-rate-limit", "")
+            )
             if count and int(count[2]) == LIMIT:
                 used = min(int(count[1]), LIMIT)
                 # Preserve known timestamps; add only otherwise-unaccounted usage.

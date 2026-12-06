@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable
+from typing import Any
 
 
 PROPOSAL_VERSION = 1
@@ -58,6 +59,8 @@ def decimal_to_milliunits(
     if positive and amount <= 0:
         raise ReceiptProposalError(f"{field} must be greater than zero")
     exponent = amount.as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise ReceiptProposalError(f"{field} must be finite")
     supplied_digits = max(0, -exponent)
     if supplied_digits > decimal_digits:
         raise ReceiptProposalError(
@@ -160,14 +163,18 @@ def validate_receipt_proposal(
         raise ReceiptProposalError("receipt has unresolved facts and cannot be applied")
 
     components = _receipt_lines(
-        receipt.get("components"), field="receipt.components",
-        decimal_digits=decimal_digits, positive=False,
+        receipt.get("components"),
+        field="receipt.components",
+        decimal_digits=decimal_digits,
+        positive=False,
     )
     if components and sum(item["amount_milliunits"] for item in components) != total:
         raise ReceiptProposalError("receipt components do not reconcile to the receipt total")
     tenders = _receipt_lines(
-        receipt.get("tenders"), field="receipt.tenders",
-        decimal_digits=decimal_digits, positive=True,
+        receipt.get("tenders"),
+        field="receipt.tenders",
+        decimal_digits=decimal_digits,
+        positive=True,
     )
     if len(tenders) > 1:
         raise ReceiptProposalError(
@@ -179,13 +186,12 @@ def validate_receipt_proposal(
     allocations = proposal.get("allocations")
     if not isinstance(allocations, list) or not allocations:
         raise ReceiptProposalError("proposal.allocations must contain at least one allocation")
-    normalized_allocations = []
+    normalized_allocations: list[dict[str, Any]] = []
     for index, allocation in enumerate(allocations):
         if not isinstance(allocation, dict):
             raise ReceiptProposalError(f"allocations[{index}] must be an object")
-        category_reference = _text(
-            allocation.get("category"), f"allocations[{index}].category"
-        )
+        category_reference = _text(allocation.get("category"), f"allocations[{index}].category")
+        assert category_reference is not None
         category = resolve_category(category_reference)
         allocation_amount = decimal_to_milliunits(
             allocation.get("amount"),

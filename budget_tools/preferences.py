@@ -802,19 +802,18 @@ def _check_draft_alignment(
                 "User preference override cannot bypass safety boundaries",
             )
         )
-    if mismatches:
-        if (
-            not override_applied
-            or not isinstance(override_evidence, str)
-            or not override_evidence.strip()
-        ):
-            issues.append(
-                _issue(
-                    "unresolved_draft_mismatch",
-                    "draft_check",
-                    "Draft has unresolved preference mismatches without documented user override",
-                )
+    if mismatches and (
+        not override_applied
+        or not isinstance(override_evidence, str)
+        or not override_evidence.strip()
+    ):
+        issues.append(
+            _issue(
+                "unresolved_draft_mismatch",
+                "draft_check",
+                "Draft has unresolved preference mismatches without documented user override",
             )
+        )
 
     proposed_memos_raw = _require_list(
         draft_check.get("proposed_memos", []), "draft_check.proposed_memos"

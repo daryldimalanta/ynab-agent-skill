@@ -100,9 +100,7 @@ def group_is_eligible(group: Record) -> bool:
     if group.get("hidden") or group.get("deleted") or group.get("internal"):
         return False
     name = group.get("name")
-    if not isinstance(name, str) or collision_key(name) in SYSTEM_GROUP_KEYS:
-        return False
-    return True
+    return isinstance(name, str) and collision_key(name) not in SYSTEM_GROUP_KEYS
 
 
 def resolve_parent_group(

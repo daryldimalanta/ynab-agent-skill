@@ -56,6 +56,7 @@ def _transaction_summary(transaction: dict[str, Any]) -> dict[str, Any]:
         "subtransaction_count": len(subtransactions) if isinstance(subtransactions, list) else 0,
     }
 
+
 def _transaction_detail(transaction: dict[str, Any]) -> dict[str, Any]:
     result = _transaction_summary(transaction)
     result.update(
@@ -100,8 +101,11 @@ def _generic_expected(draft: dict[str, Any]) -> dict[str, Any]:
             raise CliError("Legacy draft lacks verification invariants; create a fresh draft")
         expected.update(draft["before_invariants"])
     expected.update(draft["payload"])
-    if (draft.get("workflow") == "purchase_step" and "category_id" in draft["payload"]
-            and not draft["payload"].get("subtransactions")):
+    if (
+        draft.get("workflow") == "purchase_step"
+        and "category_id" in draft["payload"]
+        and not draft["payload"].get("subtransactions")
+    ):
         expected["subtransactions"] = []
     new_payee_name = _new_payee_name(draft)
     if new_payee_name is not None:
@@ -111,6 +115,7 @@ def _generic_expected(draft: dict[str, Any]) -> dict[str, Any]:
         expected["id"] = draft["transaction_id"]
     expected["deleted"] = False
     return expected
+
 
 def _transaction_query(
     client: YnabClient,
@@ -140,6 +145,7 @@ def _transaction_query(
         )
     return [item for item in transactions if not item.get("deleted")], account
 
+
 def _extract_saved_transaction(response: dict[str, Any]) -> dict[str, Any] | None:
     data = response.get("data")
     if not isinstance(data, dict):
@@ -148,14 +154,21 @@ def _extract_saved_transaction(response: dict[str, Any]) -> dict[str, Any] | Non
     if isinstance(transaction, dict):
         return transaction
     transactions = data.get("transactions")
-    if isinstance(transactions, list) and len(transactions) == 1 and isinstance(transactions[0], dict):
+    if (
+        isinstance(transactions, list)
+        and len(transactions) == 1
+        and isinstance(transactions[0], dict)
+    ):
         return transactions[0]
     ids = data.get("transaction_ids")
     if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0]:
         return {"id": ids[0]}
     return None
 
-def _transaction_changes(args: argparse.Namespace, client: YnabClient, plan_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+
+def _transaction_changes(
+    args: argparse.Namespace, client: YnabClient, plan_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     changes: dict[str, Any] = {}
     labels: dict[str, Any] = {}
     if getattr(args, "account", None):
@@ -212,6 +225,7 @@ def _transaction_changes(args: argparse.Namespace, client: YnabClient, plan_id: 
         labels["flag"] = args.flag
     return changes, labels
 
+
 def _cmd_transactions_list_or_match(
     args: argparse.Namespace, client: YnabClient, plan_id: str, *, command: str
 ) -> None:
@@ -249,7 +263,11 @@ def _cmd_transactions_list_or_match(
         count = len(summaries)
         utils._json_output(
             {
-                "match_status": "unique" if count == 1 else "not_found" if count == 0 else "ambiguous",
+                "match_status": "unique"
+                if count == 1
+                else "not_found"
+                if count == 0
+                else "ambiguous",
                 "candidate_count": count,
                 "truncated": limit is not None and count > limit,
                 "criteria": {
@@ -500,7 +518,9 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
         _cmd_transactions_list_or_match(args, client, plan_id, command=command)
         return
     if command == "get":
-        utils._json_output(_transaction_detail(client.get_transaction(plan_id, args.transaction_id)))
+        utils._json_output(
+            _transaction_detail(client.get_transaction(plan_id, args.transaction_id))
+        )
         return
     if command == "draft-receipt-create":
         _cmd_transactions_receipt_create(args, client, store, plan_id)
@@ -540,6 +560,8 @@ def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
         _cmd_transactions_draft_update(args, client, store, plan_id)
         return
     raise CliError("Unknown transactions command")
+
+
 def _validated_receipt_proposal(
     client: YnabClient,
     plan_id: str,
@@ -563,9 +585,8 @@ def _validated_receipt_proposal(
         resolve_category=lambda reference: _resolve_category(client, plan_id, reference),
     )
 
-def _receipt_payload(
-    proposal: dict[str, Any], current: dict[str, Any]
-) -> dict[str, Any]:
+
+def _receipt_payload(proposal: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """Choose regular or split shape from distinct resolved category IDs."""
     parent_memo = proposal.get("parent_memo")
     # None means preserve the existing memo; an explicit empty string clears it.
@@ -589,6 +610,7 @@ def _receipt_payload(
             for item in proposal["allocations"]
         ],
     }
+
 
 def _receipt_draft_shape(
     *,
@@ -633,8 +655,6 @@ def _receipt_draft_shape(
     }
 
 
-
-
 def _receipt_verification(
     draft: dict[str, Any], saved: dict[str, Any], *, approved: bool | None
 ) -> dict[str, Any]:
@@ -646,16 +666,18 @@ def _receipt_verification(
     if not isinstance(draft.get("before_invariants"), dict):
         raise CliError("Legacy receipt draft lacks verification invariants; create a fresh draft")
     expected = dict(draft["before_invariants"])
-    expected.update({
-        "id": draft["transaction_id"],
-        "account_id": draft["proposal"]["expected"]["account_id"],
-        "date": draft["proposal"]["expected"]["date"],
-        "amount": draft["proposal"]["expected"]["amount_milliunits"],
-        "category_id": draft["payload"].get("category_id"),
-        "memo": draft["payload"].get("memo"),
-        "subtransactions": draft["payload"].get("subtransactions", []),
-        "deleted": False,
-    })
+    expected.update(
+        {
+            "id": draft["transaction_id"],
+            "account_id": draft["proposal"]["expected"]["account_id"],
+            "date": draft["proposal"]["expected"]["date"],
+            "amount": draft["proposal"]["expected"]["amount_milliunits"],
+            "category_id": draft["payload"].get("category_id"),
+            "memo": draft["payload"].get("memo"),
+            "subtransactions": draft["payload"].get("subtransactions", []),
+            "deleted": False,
+        }
+    )
     new_payee_name = _new_payee_name(draft)
     if new_payee_name is not None:
         expected["payee_name"] = new_payee_name
@@ -666,10 +688,14 @@ def _receipt_verification(
     # return its plan-specific "Split" category ID on the saved parent.
     # Accept only that representation; every child category, amount, payee,
     # memo and duplicate-line count is still compared by _verification.
-    if (draft["payload"].get("subtransactions")
-            and saved.get("category_name") == "Split"
-            and isinstance(saved.get("category_id"), str) and saved["category_id"]
-            and isinstance(saved.get("subtransactions"), list) and saved["subtransactions"]):
+    if (
+        draft["payload"].get("subtransactions")
+        and saved.get("category_name") == "Split"
+        and isinstance(saved.get("category_id"), str)
+        and saved["category_id"]
+        and isinstance(saved.get("subtransactions"), list)
+        and saved["subtransactions"]
+    ):
         expected["category_id"] = saved["category_id"]
     if approved is not None:
         expected["approved"] = approved
@@ -680,7 +706,8 @@ def _receipt_verification(
         payee_id = saved.get("payee_id")
         if not isinstance(payee_id, str) or not payee_id.strip():
             check["mismatches"]["payee_id"] = {
-                "expected": "A nonempty API-assigned payee ID", "actual": payee_id,
+                "expected": "A nonempty API-assigned payee ID",
+                "actual": payee_id,
             }
             check["verified"] = False
     return check

@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 import copy
-from typing import Any, Callable
+from typing import Any
 
 from budget_tools import deletion, purchases, transaction_workflow as transactions
 from budget_tools.api import YnabClient
