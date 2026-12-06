@@ -1039,8 +1039,14 @@ class PreferenceSafetyTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
             store = StateStore(Path(tmp_dir) / "state")
-            for operation in ("purchase_create", "purchase_reconcile", "purchase_adopt"):
-                model = {"id": operation, "plan_id": "plan-1", "units": {"unit": {}}}
+            for index, operation in enumerate(
+                ("purchase_create", "purchase_reconcile", "purchase_adopt")
+            ):
+                model = {
+                    "id": f"00000000-0000-4000-8000-{index:012d}",
+                    "plan_id": "plan-1",
+                    "units": {"unit": {}},
+                }
                 steps = []
                 if operation != "purchase_adopt":
                     steps.append(
