@@ -10,6 +10,12 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Verification and preference preflight review for 0.13.5 (2026-12-06 UTC)
+
+Reviewed the 100 tracked files and all 32 unpublished commits through `2473744`, including patches, messages, and the configured public noreply identity. The review included checks for local paths, private storage, provider links and identifiers, contact details, personal payment and memo conventions, secrets, and private artifacts. Candidate matches reviewed were synthetic fixture addresses, public dependency URLs and hashes, and historical public source-verification digests. No private-data findings were identified in that scope.
+
+The offline wheel contained 27 allowlisted members. The source distribution contained 56 entries, including 52 regular files and no links. The packaged source matched the reviewed tracked bytes. The updated preflight and verification tests use fictional drafts, sources and mutation evidence. Private host preferences, archives and handoff records remain outside the public repository.
+
 ## Verification hardening review for 0.13.4 — 2026-12-06 (UTC)
 
 Reviewed the 100 tracked files and 25 unpublished commits through the implementation commit, including patches, messages and configured GitHub noreply identities. The mutation inventory contains public fault and synthetic test identities only. No personal path, email, provider link or account convention was found in the inspected content. A clean-snapshot build produced an allowlisted 27-member wheel and a 56-entry source archive with 52 regular files and no links. Packaged source matches the reviewed bytes. No runtime preferences, credentials or real financial data were used.

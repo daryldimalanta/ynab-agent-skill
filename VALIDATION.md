@@ -1,5 +1,13 @@
 # Validation
 
+## Verification and preference preflight for 0.13.5 (2026-12-06 UTC)
+
+The candidate `2473744` passed `python3 -B -m tools.dev_checks` (46 formatted files and 21 strict mypy modules), `python3 -B -m tools.quality quick`, `python3 -B -m tools.quality full`, and `uv lock --check --offline --no-cache`. The quick report is `tmp/quality/20261206T211448742765Z.json`. The full report is `tmp/quality/20261206T211519566879Z.json`. Both passed their matching `--check-report` checks under Python 3.12.15 on Darwin 27.2.0 arm64. Full mode rejected the quick report, the 0.13.4 report, and nine independently modified reports with controlled exit 1. Changes to the report during these checks used synthetic test evidence and temporary local copies.
+
+The full gate ran 403 core and 99 safety tests with zero failures, errors or skips. All 96 registered faults across nine runners were exercised and detected, including 25 preference faults. The new unconditional draft structure fault caused 156 targeted assertion failures in one test method, with zero errors and skips. Separate sensitivity checks showed that removing the rooted inventory check or exact test count enforcement made the respective invalid synthetic evidence pass. The count check continues to allow several failing subtests in one executed method.
+
+Positive-line `sys.monitoring` coverage from the guarded suites on a clean candidate snapshot was 6,707/7,248 (92.5%) overall and 1,005/1,036 (97.0%) for the preference validator. The preference validator gained 20 executed lines and 22 executable lines compared with 0.13.4. The build and wheel allowlist check passed offline. All four launchers reported 0.13.5 and preference validation help rendered successfully. The tests were offline with synthetic data. Live preference retrieval, financial operations and native discovery in a fresh host session remain outside this evidence.
+
 ## Verification hardening for 0.13.4 — 2026-12-06 (UTC)
 
 Draft integrity now rejects malformed workflow and operation fields when a valid seal accompanies an omitted, null or empty alignment context. Valid generic drafts can still omit the workflow. The change preserves seal serialization. Saved quality reports use schema 2 and require the exact consistency, core, safety and selected mutation commands. The verifier binds faults and test targets to the reviewed source inventory and rejects malformed or contradictory evidence. It verifies report structure and source currency. Reports are local records and carry no cryptographic signature of execution.
