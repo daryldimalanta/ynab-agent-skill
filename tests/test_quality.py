@@ -44,7 +44,7 @@ class QualityTests(unittest.TestCase):
         self.assertIn(('validation.audit_single_category_checks', 5), quality.MUTATIONS)
         self.assertIn(('validation.audit_scheduled_checks', 18), quality.MUTATIONS)
         self.assertIn(('validation.audit_category_creation_checks', 12), quality.MUTATIONS)
-        self.assertIn(('validation.audit_preference_checks', 19), quality.MUTATIONS)
+        self.assertIn(('validation.audit_preference_checks', 20), quality.MUTATIONS)
         completed = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}
         report = {'source_digest': 'new', 'status': 'passed', 'mode': 'full', 'checks': [completed] * (2 + len(quality.MUTATIONS))}
         self.assertFalse(quality.current(report, 'new', 'full'))

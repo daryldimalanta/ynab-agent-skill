@@ -14,8 +14,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from budget_tools import cli, preferences
-from budget_tools.state import StateError, StateStore
+from unittest.mock import patch
+
+from budget_tools import cli, preferences, utils
+from budget_tools.state import StateError, StateStore, TERMS_VERSION
 
 
 def _draft(
@@ -623,3 +625,251 @@ class PreferenceSafetyTests(unittest.TestCase):
             malformed_batch = _save_purchase("00000000-0000-4000-8000-000000000036", [])
             with self.assertRaises(preferences.PreferenceValidationError):
                 preferences.validate_preference_context(ctx, draft=malformed_batch, now=now)
+
+    def test_medium01_inherited_active_split_memos_checked_without_echoing_canary(self) -> None:
+        canary = "CANARY-SPLIT-8821"
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            store.save_config({"terms_acknowledged_version": TERMS_VERSION, "plan_id": "plan-1"})
+
+            class FakeClient:
+                def __init__(self, tx: dict[str, object]) -> None:
+                    self._tx = tx
+
+                def get_transaction(self, plan_id: str, transaction_id: str) -> dict[str, object]:
+                    assert plan_id == "plan-1" and transaction_id == self._tx["id"]
+                    return self._tx
+
+            base_tx = {
+                "id": "tx-split-1",
+                "account_id": "acc-1",
+                "date": "2026-11-15",
+                "amount": -25000,
+                "payee_id": "payee-1",
+                "payee_name": "Synthetic Mart",
+                "category_id": None,
+                "memo": "Clean parent memo",
+                "cleared": "cleared",
+                "approved": False,
+                "flag_color": None,
+                "deleted": False,
+                "transfer_account_id": None,
+                "transfer_transaction_id": None,
+                "matched_transaction_id": None,
+                "import_id": None,
+                "subtransactions": [
+                    {
+                        "id": "sub-1",
+                        "amount": -10000,
+                        "category_id": "cat-1",
+                        "payee_id": None,
+                        "memo": "First clean split",
+                        "deleted": False,
+                    },
+                    {
+                        "id": "sub-2",
+                        "amount": -15000,
+                        "category_id": "cat-2",
+                        "payee_id": None,
+                        "memo": f"Second split {canary}",
+                        "deleted": False,
+                    },
+                ],
+            }
+
+            # Build real generic flag-only update draft via actual CLI draft builder
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(utils, "_client", return_value=FakeClient(base_tx)),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                code = cli.main(
+                    ["transactions", "draft-update", "tx-split-1", "--flag", "blue"],
+                    store=store,
+                )
+            self.assertEqual(code, 0, err.getvalue())
+            draft_id = json.loads(out.getvalue())["id"]
+            draft = store.load_draft(draft_id)
+            before_bytes = store.draft_path(draft_id).read_bytes()
+            self.assertIn(canary, json.dumps(draft["before_invariants"]["subtransactions"]))
+
+            now = datetime.now(timezone.utc) + timedelta(seconds=2)
+            ctx = _valid_context(
+                phase="pre_apply",
+                checked_at=now,
+                prohibited_memo_values=[canary],
+            )
+            ctx["draft_check"]["fields_compared"] = ["flag", "memo"]
+            rep = preferences.validate_preference_context(ctx, draft=draft, now=now)
+            self.assertFalse(rep["valid"], "Retained second split canary must fail valid")
+            self.assertFalse(rep["draft_ready"], "Retained second split canary must fail readiness")
+            self.assertIn("prohibited_memo_value", {i["code"] for i in rep["issues"]})
+            self.assertNotIn(canary, json.dumps(rep))
+            self.assertEqual(store.draft_path(draft_id).read_bytes(), before_bytes)
+
+            # Third/later active split row with canary is also caught
+            third_tx = json.loads(json.dumps(base_tx))
+            third_tx["id"] = "tx-split-3"
+            third_tx["subtransactions"][1]["memo"] = "Second clean split"
+            third_tx["subtransactions"].append(
+                {
+                    "id": "sub-3",
+                    "amount": -5000,
+                    "category_id": "cat-3",
+                    "payee_id": None,
+                    "memo": f"Third split {canary}",
+                    "deleted": False,
+                }
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(utils, "_client", return_value=FakeClient(third_tx)),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(
+                    cli.main(
+                        ["transactions", "draft-update", "tx-split-3", "--flag", "blue"],
+                        store=store,
+                    ),
+                    0,
+                )
+            third_draft = store.load_draft(json.loads(out.getvalue())["id"])
+            rep_third = preferences.validate_preference_context(ctx, draft=third_draft, now=now)
+            self.assertFalse(rep_third["draft_ready"])
+            self.assertIn("prohibited_memo_value", {i["code"] for i in rep_third["issues"]})
+
+            # Clean retained splits pass
+            clean_tx = json.loads(json.dumps(base_tx))
+            clean_tx["id"] = "tx-split-clean"
+            clean_tx["subtransactions"][1]["memo"] = "Second clean split"
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(utils, "_client", return_value=FakeClient(clean_tx)),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(
+                    cli.main(
+                        ["transactions", "draft-update", "tx-split-clean", "--flag", "blue"],
+                        store=store,
+                    ),
+                    0,
+                )
+            clean_draft = store.load_draft(json.loads(out.getvalue())["id"])
+            rep_clean = preferences.validate_preference_context(ctx, draft=clean_draft, now=now)
+            self.assertTrue(rep_clean["valid"], rep_clean["issues"])
+
+            # Deleted split row containing canary is ignored when active rows are clean
+            deleted_split_tx = json.loads(json.dumps(clean_tx))
+            deleted_split_tx["id"] = "tx-split-delrow"
+            deleted_split_tx["subtransactions"].append(
+                {
+                    "id": "sub-del",
+                    "amount": -1000,
+                    "category_id": "cat-3",
+                    "payee_id": None,
+                    "memo": f"Deleted old {canary}",
+                    "deleted": True,
+                }
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(utils, "_client", return_value=FakeClient(deleted_split_tx)),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(
+                    cli.main(
+                        ["transactions", "draft-update", "tx-split-delrow", "--flag", "blue"],
+                        store=store,
+                    ),
+                    0,
+                )
+            delrow_draft = store.load_draft(json.loads(out.getvalue())["id"])
+            rep_delrow = preferences.validate_preference_context(ctx, draft=delrow_draft, now=now)
+            self.assertTrue(rep_delrow["valid"], rep_delrow["issues"])
+
+            # Explicit parent --clear-memo clears old forbidden parent memo when active splits are clean
+            dirty_parent_clean_splits = json.loads(json.dumps(clean_tx))
+            dirty_parent_clean_splits["id"] = "tx-clear-parent"
+            dirty_parent_clean_splits["memo"] = f"Old parent {canary}"
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch.object(utils, "_client", return_value=FakeClient(dirty_parent_clean_splits)),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                self.assertEqual(
+                    cli.main(
+                        ["transactions", "draft-update", "tx-clear-parent", "--clear-memo"],
+                        store=store,
+                    ),
+                    0,
+                )
+            cleared_draft = store.load_draft(json.loads(out.getvalue())["id"])
+            rep_cleared = preferences.validate_preference_context(ctx, draft=cleared_draft, now=now)
+            self.assertTrue(rep_cleared["valid"], rep_cleared["issues"])
+
+            # Explicit replacement of subtransactions removing old canary passes; introducing canary fails
+            def _save_update(
+                draft_uuid: str, payload: dict[str, object], inv_subs: object
+            ) -> dict[str, object]:
+                rec = {
+                    "id": draft_uuid,
+                    "operation": "update",
+                    "created_at": (now - timedelta(seconds=2)).isoformat(),
+                    "plan_id": "plan-1",
+                    "transaction_id": "tx-synth",
+                    "payload": payload,
+                    "proposal": None,
+                    "before_fingerprint": "fp-x",
+                    "before_invariants": {"memo": "Clean parent", "subtransactions": inv_subs},
+                    "before_summary": {"memo": "Clean parent"},
+                    "before_detail": None,
+                    "changes": {},
+                    "summary": {},
+                    "status": "pending",
+                    "stage": "drafted",
+                }
+                store.save_draft(rec)
+                return rec
+
+            replaced_clean = _save_update(
+                "00000000-0000-4000-8000-000000000201",
+                {"subtransactions": [{"memo": "Replaced clean split"}]},
+                [{"memo": f"Old {canary}", "deleted": False}],
+            )
+            self.assertTrue(
+                preferences.validate_preference_context(ctx, draft=replaced_clean, now=now)["valid"]
+            )
+
+            replaced_dirty = _save_update(
+                "00000000-0000-4000-8000-000000000202",
+                {"subtransactions": [{"memo": f"New {canary}"}]},
+                [{"memo": "Old clean", "deleted": False}],
+            )
+            self.assertFalse(
+                preferences.validate_preference_context(ctx, draft=replaced_dirty, now=now)[
+                    "draft_ready"
+                ]
+            )
+
+            # Malformed before_invariants.subtransactions fails cleanly with PreferenceValidationError
+            for idx, bad_subs in enumerate(
+                (
+                    "not-a-list",
+                    [123],
+                    [{"memo": 999, "deleted": False}],
+                    [{"memo": "ok", "deleted": "no"}],
+                )
+            ):
+                with self.subTest(bad_subs=bad_subs):
+                    malformed = _save_update(
+                        f"00000000-0000-4000-8000-00000000021{idx}",
+                        {"flag_color": "blue"},
+                        bad_subs,
+                    )
+                    with self.assertRaises(preferences.PreferenceValidationError):
+                        preferences.validate_preference_context(ctx, draft=malformed, now=now)

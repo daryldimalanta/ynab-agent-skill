@@ -676,12 +676,42 @@ def _check_revision_coherence(
     return revisions
 
 
+def _extract_split_rows(rows_raw: Any, *, label: str) -> list[str]:
+    rows = _require_list(rows_raw, label)
+    memos: list[str] = []
+    for idx, raw_row in enumerate(rows):
+        row_label = f"{label}[{idx}]"
+        row = _require_dict(raw_row, row_label)
+        raw_deleted = row.get("deleted")
+        deleted = (
+            _require_bool(raw_deleted, f"{row_label}.deleted") if raw_deleted is not None else False
+        )
+        if deleted:
+            continue
+        raw_memo = row.get("memo")
+        if raw_memo is not None:
+            memo = _require_str(raw_memo, f"{row_label}.memo")
+            if memo:
+                memos.append(memo)
+    return memos
+
+
+def _extract_retained_split_memos(inherited_containers: Sequence[Any], *, label: str) -> list[str]:
+    for container in inherited_containers:
+        if isinstance(container, dict) and "subtransactions" in container:
+            raw_subs = container["subtransactions"]
+            if raw_subs is not None:
+                return _extract_split_rows(raw_subs, label=f"{label}.subtransactions")
+            return []
+    return []
+
+
 def _extract_payload_memos(
     payload: Any,
     *,
     label: str,
     allow_inherited: bool,
-    inherited_container: Any = None,
+    inherited_containers: Sequence[Any] = (),
 ) -> list[str]:
     payload_dict = _require_dict(payload, label)
     memos: list[str] = []
@@ -689,18 +719,26 @@ def _extract_payload_memos(
         raw_memo = payload_dict["memo"]
         if raw_memo is not None:
             memos.append(_require_str(raw_memo, f"{label}.memo"))
-    elif allow_inherited and isinstance(inherited_container, dict):
-        inherited_memo = inherited_container.get("memo")
-        if isinstance(inherited_memo, str) and inherited_memo:
-            memos.append(inherited_memo)
+    elif allow_inherited:
+        for container in inherited_containers:
+            if isinstance(container, dict) and "memo" in container:
+                inherited_memo = container.get("memo")
+                if inherited_memo is not None:
+                    memos.append(_require_str(inherited_memo, f"{label}.inherited.memo"))
+                break
 
-    if "subtransactions" in payload_dict and payload_dict["subtransactions"] is not None:
-        subs = _require_list(payload_dict["subtransactions"], f"{label}.subtransactions")
-        for idx, sub in enumerate(subs):
-            sub_dict = _require_dict(sub, f"{label}.subtransactions[{idx}]")
-            raw_sub_memo = sub_dict.get("memo")
-            if raw_sub_memo is not None:
-                memos.append(_require_str(raw_sub_memo, f"{label}.subtransactions[{idx}].memo"))
+    if "subtransactions" in payload_dict:
+        if payload_dict["subtransactions"] is not None:
+            memos.extend(
+                _extract_split_rows(
+                    payload_dict["subtransactions"], label=f"{label}.subtransactions"
+                )
+            )
+    elif allow_inherited:
+        memos.extend(
+            _extract_retained_split_memos(inherited_containers, label=f"{label}.inherited")
+        )
+
     return [m for m in memos if m]
 
 
@@ -730,7 +768,11 @@ def _extract_draft_memos(draft: dict[str, Any]) -> list[str]:
                         step.get("payload"),
                         label=f"draft.payload.steps[{idx}].payload",
                         allow_inherited=step_op == "update",
-                        inherited_container=step.get("before_detail"),
+                        inherited_containers=(
+                            step.get("before_detail"),
+                            step.get("before_invariants"),
+                            step.get("before_summary"),
+                        ),
                     )
                 )
             else:
@@ -740,14 +782,15 @@ def _extract_draft_memos(draft: dict[str, Any]) -> list[str]:
         return memos
 
     if workflow in SINGLE_PAYLOAD_WORKFLOWS or operation in SINGLE_PAYLOAD_OPERATIONS:
-        inherited = draft.get("before_detail")
-        if not isinstance(inherited, dict):
-            inherited = draft.get("before_summary")
         return _extract_payload_memos(
             draft.get("payload"),
             label="draft.payload",
             allow_inherited=operation in {"update", "scheduled_update"},
-            inherited_container=inherited,
+            inherited_containers=(
+                draft.get("before_detail"),
+                draft.get("before_invariants"),
+                draft.get("before_summary"),
+            ),
         )
 
     raise PreferenceValidationError("Unsupported draft shape for memo inspection")

@@ -207,6 +207,13 @@ def main() -> None:
             CONTRACT
             + "test_high01_configured_required_sources_reject_optional_or_irrelevant_downgrade",
         ),
+        (
+            "skip_retained_split_memo_extraction",
+            preferences,
+            "_extract_retained_split_memos",
+            lambda *a, **kw: [],
+            SAFETY + "test_medium01_inherited_active_split_memos_checked_without_echoing_canary",
+        ),
     ]
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))
