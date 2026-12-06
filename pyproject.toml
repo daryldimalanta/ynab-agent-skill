@@ -32,11 +32,11 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E9", "F", "B905", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
+select = ["E9", "F", "B905", "UP006", "UP007", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*.py" = ["F401", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
-"validation/*.py" = ["F401", "UP006", "UP007", "UP017", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
+"tests/*.py" = ["F401", "UP006", "UP007", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
+"validation/*.py" = ["F401", "UP006", "UP007", "UP035", "UP045", "SIM102", "SIM103", "SIM105"]
 
 [tool.mypy]
 python_version = "3.12"
