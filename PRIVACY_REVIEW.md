@@ -10,6 +10,10 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Scoped readability & typing refactor review — 2026-12-06 (UTC)
+
+Scanned all **99 tracked files** (`97` consistency-manifest files plus `VALIDATION.md` and `PRIVACY_REVIEW.md`), all commits and commit identities in `origin/main..HEAD` (verified configured GitHub noreply identity across all unpublished commits), the **27-member `0.13.2` wheel**, and the **56-entry (`52`-file) `0.13.2` sdist** with zero findings for `/Users/` paths, personal email addresses, Google Drive/Docs IDs or URLs, NAS hostnames, personal memo defaults/categories/venues/accounts, or private workspace paths. Top-level CLI error handling (`budget_tools/cli.py`) now also suppresses raw `KeyError` and `OverflowError` text at `stderr` with a generic message verified by synthetic canary tests. Private host preferences, backups, and progress ledgers remain outside `repo/`.
+
 ## Scoped preference audit corrections review — 2026-12-06 (UTC)
 
 Scanned all **99 tracked files** (`97` consistency-manifest files plus `VALIDATION.md` and `PRIVACY_REVIEW.md`), all commits and commit identities in `origin/main..HEAD` (verified configured GitHub noreply identity across all commits), the **27-member `0.13.1` wheel**, and the **56-entry (`52`-file) `0.13.1` sdist** with zero findings for `/Users/` paths, personal email addresses, Google Drive/Docs IDs or URLs, NAS hostnames, personal memo defaults/categories/venues/accounts, or private ledger paths. Added tests and validator error handling enforce positional-only scope/label reporting without reflecting unsafe identifiers, duplicate values, URLs, paths, emails, opaque tokens, or control characters in `preferences validate` output or CLI stderr. Private host preferences, backups, and progress ledgers remain outside `repo/`.
