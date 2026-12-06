@@ -68,3 +68,100 @@ class RuntimeTests(unittest.TestCase):
                     runtime.interpreter(root)
             self.assertNotIn(Path('/fictional-unverified'), observed)
             self.assertNotIn(Path('/fictional-unverified/python'), observed)
+
+
+class KeychainAndCliSetupTests(unittest.TestCase):
+    def test_keychain_read_access_token_success_and_error_paths(self):
+        from budget_tools import keychain
+
+        ok = subprocess.CompletedProcess(['/usr/bin/security'], 0, '  synthetic-token-value\n', '')
+        with patch.object(keychain.subprocess, 'run', return_value=ok) as mocked:
+            self.assertEqual(keychain.read_access_token(), 'synthetic-token-value')
+        args = mocked.call_args.args[0]
+        self.assertEqual(args[0], '/usr/bin/security')
+        self.assertIn(keychain.KEYCHAIN_SERVICE, args)
+        self.assertIn(keychain.KEYCHAIN_ACCOUNT, args)
+
+        for bad in (
+            subprocess.CompletedProcess(['/usr/bin/security'], 44, '', 'not found'),
+            subprocess.CompletedProcess(['/usr/bin/security'], 0, '   \n', ''),
+        ):
+            with self.subTest(returncode=bad.returncode, stdout=bad.stdout):
+                with patch.object(keychain.subprocess, 'run', return_value=bad):
+                    with self.assertRaises(keychain.KeychainError):
+                        keychain.read_access_token()
+
+        with patch.object(keychain.subprocess, 'run', side_effect=OSError('missing binary')):
+            with self.assertRaisesRegex(keychain.KeychainError, 'could not be accessed'):
+                keychain.read_access_token()
+
+    def test_cli_terms_auth_and_sanitized_key_overflow_errors(self):
+        import contextlib
+        import io
+        import json
+        from unittest.mock import MagicMock
+
+        from budget_tools import cli, utils
+        from budget_tools.state import StateStore, TERMS_VERSION
+
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as temporary:
+            store = StateStore(Path(temporary) / 'state')
+
+            # terms status starts unacknowledged
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main(['terms', 'status'], store=store)
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                json.loads(out.getvalue()),
+                {'acknowledged': False, 'terms_version': TERMS_VERSION},
+            )
+
+            # Non-TTY acknowledge fails cleanly
+            fake_stdin = MagicMock()
+            fake_stdin.isatty.return_value = False
+            err = io.StringIO()
+            with patch.object(sys, 'stdin', fake_stdin), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = cli.main(['terms', 'acknowledge'], store=store)
+            self.assertEqual(code, 1)
+            self.assertIn('interactively', err.getvalue())
+
+            # Wrong confirmation phrase fails cleanly
+            fake_stdin.isatty.return_value = True
+            err = io.StringIO()
+            with patch.object(sys, 'stdin', fake_stdin), patch('builtins.input', return_value='yes'), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = cli.main(['terms', 'acknowledge'], store=store)
+            self.assertEqual(code, 1)
+            self.assertIn('not acknowledged', err.getvalue())
+
+            # Exact confirmation phrase persists acknowledgment
+            out = io.StringIO()
+            with patch.object(sys, 'stdin', fake_stdin), patch('builtins.input', return_value='I ACKNOWLEDGE'), \
+                    contextlib.redirect_stdout(out):
+                code = cli.main(['terms', 'acknowledge'], store=store)
+            self.assertEqual(code, 0)
+            self.assertIn('"acknowledged": true', out.getvalue())
+
+            # auth status calls get_user() once acknowledged
+            fake_client = MagicMock()
+            fake_client.get_user.return_value = {'id': 'user-1'}
+            out = io.StringIO()
+            with patch.object(utils, '_client', return_value=fake_client), contextlib.redirect_stdout(out):
+                code = cli.main(['auth', 'status'], store=store)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.getvalue()), {'authenticated': True})
+            fake_client.get_user.assert_called_once()
+
+            # Unexpected KeyError / OverflowError never leak raw key or exception detail to stderr
+            for exc, canary in (
+                (KeyError('SENSITIVE_KEY_CANARY'), 'SENSITIVE_KEY_CANARY'),
+                (OverflowError('OVERFLOW_DETAIL_CANARY'), 'OVERFLOW_DETAIL_CANARY'),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    err = io.StringIO()
+                    with patch.object(cli, 'cmd_auth', side_effect=exc), contextlib.redirect_stderr(err):
+                        code = cli.main(['auth', 'status'], store=store)
+                    self.assertEqual(code, 1)
+                    self.assertIn('Malformed or out-of-range record data', err.getvalue())
+                    self.assertNotIn(canary, err.getvalue())

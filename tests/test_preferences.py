@@ -882,3 +882,133 @@ class PreferenceValidationTests(unittest.TestCase):
                 self.assertTrue(
                     any(i["code"] == "undisclosed_optional_failure" for i in rep["issues"])
                 )
+
+    def test_defensive_revision_freshness_coherence_and_maintenance_branches(self) -> None:
+        # Invalid revision strings (empty, '..', bad chars, non-string) fail cleanly
+        for bad_rev in ("", "1..2", "rev/bad", 42):
+            with self.subTest(bad_rev=bad_rev):
+                ctx = _context(sources=[_source("rules", revision=bad_rev)])
+                with self.assertRaises(preferences.PreferenceValidationError):
+                    self._validate(ctx)
+
+        # Missing checked_at rejected when sources/mode active, allowed for bare mode=none
+        missing_ts = _context()
+        missing_ts.pop("checked_at")
+        rep_missing_ts = self._validate(missing_ts)
+        self.assertFalse(rep_missing_ts["draft_ready"])
+        self.assertTrue(any(i["code"] == "missing_checked_at" for i in rep_missing_ts["issues"]))
+
+        bare_none = _context(mode="none", sources=[])
+        bare_none.pop("checked_at")
+        self.assertTrue(self._validate(bare_none)["valid"])
+
+        # Malformed ISO-8601 timestamp rejected
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(_context(checked_at="not-a-timestamp"))
+
+        # Revision group missing revision, unexpected group/source revision, missing target
+        rep_group_missing = self._validate(
+            _context(
+                sources=[_source("doc_a", revision=None, revision_group="bundle")],
+                expected_revisions={"bundle": "3", "doc_missing": "1"},
+            )
+        )
+        codes = {i["code"] for i in rep_group_missing["issues"]}
+        self.assertIn("missing_group_revision", codes)
+        self.assertIn("missing_expected_revision", codes)
+
+        rep_wrong_revs = self._validate(
+            _context(
+                sources=[
+                    _source("doc_a", revision="2", revision_group="bundle"),
+                    _source("doc_b", revision="5"),
+                ],
+                expected_revisions={"bundle": "3", "doc_b": "6"},
+            )
+        )
+        wrong_codes = {i["code"] for i in rep_wrong_revs["issues"]}
+        self.assertIn("unexpected_group_revision", wrong_codes)
+        self.assertIn("unexpected_source_revision", wrong_codes)
+
+        # Duplicate obligation IDs and invalid enum fields fail with PreferenceValidationError
+        base_obl = {
+            "id": "obl_1",
+            "kind": "mapping_update",
+            "status": "pending",
+            "authorization": "none",
+        }
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(_context(obligations=[base_obl, dict(base_obl)]))
+
+        for field, bad_val in (
+            ("kind", "unknown_kind"),
+            ("status", "unknown_status"),
+            ("authorization", "auto_approved"),
+            ("revision_policy", "random"),
+        ):
+            with self.subTest(field=field, bad_val=bad_val):
+                bad_obl = dict(base_obl, **{field: bad_val})
+                with self.assertRaises(preferences.PreferenceValidationError):
+                    self._validate(_context(obligations=[bad_obl]))
+
+        # Maintenance safeguard & authorization failure paths on no_change and completed
+        no_change_unsafeguarded = self._validate(
+            _context(
+                obligations=[
+                    {
+                        "id": "obl_nc",
+                        "kind": "mapping_update",
+                        "status": "no_change",
+                        "authorization": "none",
+                        "write_attempted": True,
+                        "evidence_verified": False,
+                        "duplicate_checked": False,
+                        "conflict_found": True,
+                        "unrelated_data_preserved": False,
+                        "concurrency_revision_checked": False,
+                    }
+                ]
+            )
+        )
+        nc_codes = {i["code"] for i in no_change_unsafeguarded["issues"]}
+        self.assertTrue(
+            {
+                "unauthorized_maintenance_write",
+                "invalid_no_change_write",
+                "unverified_no_change_maintenance",
+                "missing_maintenance_safeguards",
+            }
+            <= nc_codes
+        )
+
+        completed_unsafeguarded = self._validate(
+            _context(
+                obligations=[
+                    {
+                        "id": "obl_done",
+                        "kind": "mapping_update",
+                        "status": "completed",
+                        "authorization": "none",
+                        "evidence_verified": False,
+                        "duplicate_checked": False,
+                        "conflict_found": True,
+                        "unrelated_data_preserved": False,
+                        "concurrency_revision_checked": False,
+                        "write_attempted": False,
+                        "readback_verified": False,
+                        "revision_policy": "unversioned",
+                    }
+                ]
+            )
+        )
+        done_codes = {i["code"] for i in completed_unsafeguarded["issues"]}
+        self.assertTrue(
+            {
+                "unverified_maintenance_evidence",
+                "missing_maintenance_authorization",
+                "unresolved_maintenance_conflict",
+                "missing_maintenance_safeguards",
+                "unverified_maintenance_readback",
+            }
+            <= done_codes
+        )
