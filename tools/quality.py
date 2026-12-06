@@ -181,6 +181,7 @@ def _valid_fault_row(fault):
     return (
         "failure_count" not in fault
         and "combined_detected" not in fault
+        and fault["tests"] == len(fault["target_tests"])
         and _valid_failure_counts(fault, "failures")
         and _matches_targets(fault["failed_tests"], fault["target_tests"])
     )
@@ -188,7 +189,11 @@ def _valid_fault_row(fault):
 
 def _matches_fault_inventory(fault, spec):
     if isinstance(spec, list):
-        return fault.get("target_tests") == spec and set(fault["failed_tests"]) <= set(spec)
+        return (
+            fault.get("target_tests") == spec
+            and fault.get("tests") == len(spec)
+            and set(fault["failed_tests"]) <= set(spec)
+        )
     return all(
         key in fault
         and fault[key]["target_tests"] == spec[key]["targets"]
@@ -197,7 +202,45 @@ def _matches_fault_inventory(fault, spec):
     )
 
 
-def _valid_mutation_payload(control, faults, expected, *, inventory=None):
+def _valid_execution_counts(control, faults, *, inventory=None, expectation=None):
+    is_split = any(key in faults[0] for key in SPLIT_SUITES)
+    if any(any(key in fault for key in SPLIT_SUITES) != is_split for fault in faults):
+        return False
+    if is_split:
+        baseline_counts = {fault["baseline_suite"]["tests"] for fault in faults}
+        added_counts = {fault["added_contract_suite"]["tests"] for fault in faults}
+        if len(baseline_counts) != 1 or len(added_counts) != 1:
+            return False
+        baseline_tests = next(iter(baseline_counts))
+        added_tests = next(iter(added_counts))
+        if baseline_tests + added_tests != control["tests"]:
+            return False
+        if expectation is not None:
+            return (
+                expectation.get("kind") == "split"
+                and baseline_tests == expectation["baseline_tests"]
+                and added_tests == expectation["added_tests"]
+                and control["tests"] == expectation["control_tests"]
+            )
+        return True
+    if inventory is not None:
+        distinct_targets = {
+            m for spec in inventory.values() if isinstance(spec, list) for m in spec
+        }
+        if control["tests"] < len(distinct_targets):
+            return False
+    if expectation is not None:
+        return (
+            expectation.get("kind") == "single"
+            and control["tests"] == expectation["control_tests"]
+            and all(
+                fault["tests"] == expectation["fault_tests"].get(fault["fault"]) for fault in faults
+            )
+        )
+    return True
+
+
+def _valid_mutation_payload(control, faults, expected, *, inventory=None, expectation=None):
     if not _is_pos_int(expected) or not isinstance(faults, list):
         return False
     if not _valid_control(control):
@@ -209,20 +252,24 @@ def _valid_mutation_payload(control, faults, expected, *, inventory=None):
     names = {fault["fault"] for fault in faults}
     if len(names) != expected:
         return False
-    return inventory is None or (
-        names == inventory.keys()
-        and all(_matches_fault_inventory(fault, inventory[fault["fault"]]) for fault in faults)
-    )
+    if inventory is not None and (
+        names != inventory.keys()
+        or not all(_matches_fault_inventory(fault, inventory[fault["fault"]]) for fault in faults)
+    ):
+        return False
+    return _valid_execution_counts(control, faults, inventory=inventory, expectation=expectation)
 
 
-def mutation_result(output, expected, *, inventory=None):
+def mutation_result(output, expected, *, inventory=None, expectation=None):
     try:
         rows = [json.loads(line) for line in output.splitlines() if line.strip()]
         if not rows or not isinstance(rows[0], dict) or "control" not in rows[0]:
             return {"passed": False, "reason": "Missing or invalid structured mutation results"}
         control = rows[0]["control"]
         faults = rows[1:]
-        valid = _valid_mutation_payload(control, faults, expected, inventory=inventory)
+        valid = _valid_mutation_payload(
+            control, faults, expected, inventory=inventory, expectation=expectation
+        )
         return {"passed": bool(valid), "control": control, "faults": faults}
     except (ValueError, KeyError, IndexError, TypeError):
         return {"passed": False, "reason": "Missing or invalid structured mutation results"}
@@ -250,7 +297,11 @@ def _valid_report_check(entry, module, kind, contract: InventoryContract):
     if kind is None:
         inventory = contract.inventory[module]
         return _valid_mutation_payload(
-            entry.get("control"), entry.get("faults"), len(inventory), inventory=inventory
+            entry.get("control"),
+            entry.get("faults"),
+            len(inventory),
+            inventory=inventory,
+            expectation=contract.runner_expectations[module],
         )
     if "faults" in entry or "control" in entry:
         return False
@@ -382,7 +433,12 @@ def main():
                 else:
                     assert contract is not None
                     inventory = contract.inventory[module]
-                    result = mutation_result(completed.stdout, len(inventory), inventory=inventory)
+                    result = mutation_result(
+                        completed.stdout,
+                        len(inventory),
+                        inventory=inventory,
+                        expectation=contract.runner_expectations[module],
+                    )
                 result["passed"] = result.get("passed", False) and completed.returncode == 0
                 result.update(
                     command=list(_report_command(module, kind)),

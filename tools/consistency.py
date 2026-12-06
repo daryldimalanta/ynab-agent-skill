@@ -107,6 +107,11 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _discover_static_testcases(
     root: Path, names: list[str], safe: Any
 ) -> tuple[dict[str, dict[str, set[str]]], dict[str, int]]:
+    py_modules = {
+        rel[:-3].replace("/", ".")
+        for rel in names
+        if rel.startswith(("tests/", "validation/")) and rel.endswith(".py")
+    }
     parsed: dict[str, dict[str, Any]] = {}
     for rel in names:
         if not (rel.startswith(("tests/", "validation/")) and rel.endswith(".py")):
@@ -125,7 +130,12 @@ def _discover_static_testcases(
                     mod_aliases[alias.asname or alias.name] = alias.name
             elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 for alias in node.names:
-                    imported_symbols[alias.asname or alias.name] = (node.module, alias.name)
+                    local_name = alias.asname or alias.name
+                    candidate_mod = f"{node.module}.{alias.name}"
+                    if candidate_mod in py_modules:
+                        mod_aliases[local_name] = candidate_mod
+                    else:
+                        imported_symbols[local_name] = (node.module, alias.name)
             elif isinstance(node, ast.ClassDef):
                 own_methods = {
                     item.name

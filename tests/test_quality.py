@@ -14,7 +14,23 @@ from unittest.mock import patch
 from tools import consistency, quality
 
 
-def _successful_report(mode):
+_WHOLE_CLASS_SUITES = {
+    "validation.audit_new_payee_checks": "tests.test_new_payee.NewPayeeTests",
+    "validation.audit_transaction_read_checks": "tests.test_transaction_reads.PostedTransactionTests",
+    "validation.audit_budget_planning_checks": "tests.test_budget_planning.BudgetPlanningTests",
+}
+_DIRECT_LIST_RUNNERS = {
+    "validation.audit_purchase_checks",
+    "validation.audit_single_category_checks",
+}
+
+
+def _count_unittest_targets(names):
+    loader = unittest.defaultTestLoader
+    return loader.loadTestsFromNames(list(names)).countTestCases()
+
+
+def _legacy_impossible_counts_report(mode):
     completed = {"passed": True, "exit_code": 0, "terminal_status": "completed"}
     prefix = ["python3", "-B", "-m", "tools.checks"]
     checks = [dict(completed, command=prefix + ["consistency"], issues=[])]
@@ -22,7 +38,9 @@ def _successful_report(mode):
     for kind in ("core", "safety"):
         checks.append(dict(completed, command=prefix + [kind], failed_cases=[], **counts))
     if mode == "full":
-        for module, inventory in quality.MUTATION_INVENTORY.items():
+        root = Path(__file__).absolute().parents[1]
+        raw_inv = json.loads((root / "tools/mutation_inventory.json").read_text())
+        for module, inventory in raw_inv.items():
             faults = []
             for name, spec in inventory.items():
                 if isinstance(spec, list):
@@ -50,13 +68,130 @@ def _successful_report(mode):
                             "failed_tests": failed,
                             "exercised": bool(failed),
                             "detected": bool(failed),
+                            "first_failure": failed[0] if failed else None,
                         }
                     faults.append(row)
+            ctrl = (
+                {
+                    "tests": 1,
+                    "detected": False,
+                    "failure_count": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "failed_tests": [],
+                    "first_failure": None,
+                }
+                if module == "validation.audit_mutation_checks"
+                else dict(counts, failed_tests=[])
+            )
             checks.append(
                 dict(
                     completed,
                     command=["python3", "-B", "-m", module],
-                    control=dict(counts),
+                    control=ctrl,
+                    faults=faults,
+                )
+            )
+    return {
+        "schema_version": 2,
+        "source_digest": "new",
+        "status": "passed",
+        "mode": mode,
+        "checks": checks,
+    }
+
+
+def _successful_report(mode):
+    completed = {"passed": True, "exit_code": 0, "terminal_status": "completed"}
+    prefix = ["python3", "-B", "-m", "tools.checks"]
+    checks = [dict(completed, command=prefix + ["consistency"], issues=[])]
+    for kind, tests_count in (("core", 399), ("safety", 96)):
+        checks.append(
+            dict(
+                completed,
+                command=prefix + [kind],
+                tests=tests_count,
+                failures=0,
+                errors=0,
+                skipped=0,
+                failed_cases=[],
+            )
+        )
+    if mode == "full":
+        root = Path(__file__).absolute().parents[1]
+        raw_inv = json.loads((root / "tools/mutation_inventory.json").read_text())
+        for module, inventory in raw_inv.items():
+            faults = []
+            if module == "validation.audit_mutation_checks":
+                first_spec = next(iter(inventory.values()))
+                b_tests = _count_unittest_targets(first_spec["baseline_suite"]["targets"])
+                a_tests = _count_unittest_targets(first_spec["added_contract_suite"]["targets"])
+                for name, spec in inventory.items():
+                    row = {"fault": name, "exercised": True, "combined_detected": True}
+                    for key, suite_tests in (
+                        ("baseline_suite", b_tests),
+                        ("added_contract_suite", a_tests),
+                    ):
+                        expected = spec[key]
+                        failed = expected["allowed_failures"][:1]
+                        row[key] = {
+                            "tests": suite_tests,
+                            "failure_count": len(failed),
+                            "errors": 0,
+                            "skipped": 0,
+                            "target_tests": list(expected["targets"]),
+                            "failed_tests": failed,
+                            "first_failure": failed[0] if failed else None,
+                            "exercised": bool(failed),
+                            "detected": bool(failed),
+                        }
+                    faults.append(row)
+                control = {
+                    "tests": b_tests + a_tests,
+                    "detected": False,
+                    "failure_count": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "failed_tests": [],
+                    "first_failure": None,
+                }
+            else:
+                if module in _WHOLE_CLASS_SUITES:
+                    ctrl_tests = _count_unittest_targets([_WHOLE_CLASS_SUITES[module]])
+                elif module in _DIRECT_LIST_RUNNERS:
+                    ctrl_tests = _count_unittest_targets(
+                        [m for spec in inventory.values() for m in spec]
+                    )
+                else:
+                    ctrl_tests = _count_unittest_targets(
+                        list(dict.fromkeys(m for spec in inventory.values() for m in spec))
+                    )
+                for name, spec in inventory.items():
+                    faults.append(
+                        {
+                            "fault": name,
+                            "tests": _count_unittest_targets(spec),
+                            "failures": 1,
+                            "errors": 0,
+                            "skipped": 0,
+                            "exercised": True,
+                            "detected": True,
+                            "target_tests": list(spec),
+                            "failed_tests": spec[:1],
+                        }
+                    )
+                control = {
+                    "tests": ctrl_tests,
+                    "failures": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "failed_tests": [],
+                }
+            checks.append(
+                dict(
+                    completed,
+                    command=["python3", "-B", "-m", module],
+                    control=control,
                     faults=faults,
                 )
             )
@@ -153,6 +288,7 @@ class QualityTests(unittest.TestCase):
             "unknown_command",
             "renamed_fault",
             "swapped_targets",
+            "appended_target",
             "case_count",
             "split_error",
             "duplicate_method",
@@ -179,9 +315,11 @@ class QualityTests(unittest.TestCase):
                         target_tests=["tests.other.test_unrelated"],
                         failed_tests=["tests.other.test_unrelated"],
                     )
-                elif edit == "case_count":
+                elif edit == "appended_target":
                     row["target_tests"].append("tests.other.test_unrelated")
                     row["failed_tests"].append("tests.other.test_unrelated")
+                elif edit == "case_count":
+                    row["tests"] += 1
                 elif edit == "split_error":
                     checks[3]["faults"][0]["errors"] = 1
                 elif edit == "duplicate_method":
@@ -934,3 +1072,129 @@ sys.exit(1 if (issues and rc != 0) else 0)
             inv_path.write_text(original_raw)
             self.assertEqual(consistency.check(root_b), [])
             self.assertEqual(consistency.check(root_a), [])
+
+    def test_medium01_enforces_exact_fault_control_and_split_execution_counts(self):
+        # Old impossible fixture (tests=1 everywhere) must be explicitly rejected.
+        self.assertFalse(quality.current(_legacy_impossible_counts_report("full"), "new", "full"))
+
+        valid_full = _successful_report("full")
+        self.assertTrue(quality.current(valid_full, "new", "full"))
+
+        def find_runner(report, module):
+            return next(c for c in report["checks"] if c["command"][-1] == module)
+
+        def serialize_runner(entry):
+            lines = [json.dumps({"control": entry["control"]})]
+            lines.extend(json.dumps(f) for f in entry["faults"])
+            return "\n".join(lines)
+
+        root = Path(__file__).absolute().parents[1]
+        raw_inv = json.loads((root / "tools/mutation_inventory.json").read_text())
+
+        # 1. Both two-method faults in validation.audit_new_payee_checks:
+        #    First verify valid two-execution (tests=2) with 1 failure and 1 failed method passes;
+        #    then change ONLY tests to 1 (keeping both target_tests intact) and require rejection
+        #    in BOTH mutation_result(..., inventory=...) and current(..., "full").
+        payee_mod = "validation.audit_new_payee_checks"
+        payee_inv = raw_inv[payee_mod]
+        for two_target_fault in ("skip_missing_name_checks", "forget_assigned_payee_id"):
+            with self.subTest(two_target=two_target_fault):
+                pos_report = deepcopy(valid_full)
+                payee_entry = find_runner(pos_report, payee_mod)
+                target_row = next(
+                    f for f in payee_entry["faults"] if f["fault"] == two_target_fault
+                )
+                self.assertEqual(len(target_row["target_tests"]), 2)
+                target_row["tests"] = 2
+                target_row["failures"] = 1
+                target_row["failed_tests"] = [target_row["target_tests"][0]]
+                self.assertTrue(quality.current(pos_report, "new", "full"))
+                self.assertTrue(
+                    quality.mutation_result(
+                        serialize_runner(payee_entry), len(payee_inv), inventory=payee_inv
+                    )["passed"]
+                )
+
+                # Now change ONLY tests from 2 -> 1 while keeping both target_tests intact.
+                target_row["tests"] = 1
+                self.assertFalse(quality.current(pos_report, "new", "full"))
+                self.assertFalse(
+                    quality.mutation_result(
+                        serialize_runner(payee_entry), len(payee_inv), inventory=payee_inv
+                    )["passed"]
+                )
+
+        # 2. Change ONLY tests from 1 -> 99 on a 1-target fault: reject in parser and report checker.
+        inflated_report = deepcopy(valid_full)
+        pref_mod = "validation.audit_preference_checks"
+        pref_inv = raw_inv[pref_mod]
+        pref_entry = find_runner(inflated_report, pref_mod)
+        pref_entry["faults"][0]["tests"] = 99
+        self.assertFalse(quality.current(inflated_report, "new", "full"))
+        self.assertFalse(
+            quality.mutation_result(
+                serialize_runner(pref_entry), len(pref_inv), inventory=pref_inv
+            )["passed"]
+        )
+
+        # Preserve legitimate 1 executed method with 30 failed subtests.
+        subtest_report = deepcopy(valid_full)
+        subtest_entry = find_runner(subtest_report, pref_mod)
+        subtest_entry["faults"][0]["tests"] = 1
+        subtest_entry["faults"][0]["failures"] = 30
+        self.assertTrue(quality.current(subtest_report, "new", "full"))
+        self.assertTrue(
+            quality.mutation_result(
+                serialize_runner(subtest_entry), len(pref_inv), inventory=pref_inv
+            )["passed"]
+        )
+
+        # 3. Control and split count mismatches exercised independently:
+        bad_count_mutations = []
+
+        # 3a. Preference control tests set to 1 (and set to un-deduplicated total)
+        r_pref_1 = deepcopy(valid_full)
+        find_runner(r_pref_1, pref_mod)["control"]["tests"] = 1
+        bad_count_mutations.append(("pref_control_1", r_pref_1))
+
+        r_pref_un_dedup = deepcopy(valid_full)
+        find_runner(r_pref_un_dedup, pref_mod)["control"]["tests"] = len(pref_inv)
+        bad_count_mutations.append(("pref_control_undedup", r_pref_un_dedup))
+
+        # 3b. Single-category runner control deduplicated to 4 instead of direct 5
+        r_single_cat = deepcopy(valid_full)
+        find_runner(r_single_cat, "validation.audit_single_category_checks")["control"]["tests"] = 4
+        bad_count_mutations.append(("single_cat_control_4", r_single_cat))
+
+        # 3c. Whole-class runners claiming only targeted subset instead of full class count
+        for wc_mod, subset_count in (
+            ("validation.audit_new_payee_checks", 6),
+            ("validation.audit_transaction_read_checks", 4),
+            ("validation.audit_budget_planning_checks", 7),
+        ):
+            r_wc = deepcopy(valid_full)
+            find_runner(r_wc, wc_mod)["control"]["tests"] = subset_count
+            bad_count_mutations.append((f"whole_class_subset_{wc_mod}", r_wc))
+
+        # 3d. General runner control tests set to 1 with original (92, 26) splits
+        gen_mod = "validation.audit_mutation_checks"
+        r_gen_ctrl_1 = deepcopy(valid_full)
+        find_runner(r_gen_ctrl_1, gen_mod)["control"]["tests"] = 1
+        bad_count_mutations.append(("general_control_1", r_gen_ctrl_1))
+
+        # 3e. General runner single clean baseline_suite count changed from 92 to 1
+        r_gen_one_b1 = deepcopy(valid_full)
+        find_runner(r_gen_one_b1, gen_mod)["faults"][0]["baseline_suite"]["tests"] = 1
+        bad_count_mutations.append(("general_single_baseline_1", r_gen_one_b1))
+
+        # 3f. General runner redistributed splits (b-2, a+2) preserving sum == control["tests"]
+        r_gen_redist = deepcopy(valid_full)
+        gen_entry = find_runner(r_gen_redist, gen_mod)
+        for fault_row in gen_entry["faults"]:
+            fault_row["baseline_suite"]["tests"] -= 2
+            fault_row["added_contract_suite"]["tests"] += 2
+        bad_count_mutations.append(("general_redistributed_preserving_sum", r_gen_redist))
+
+        for label, bad_rep in bad_count_mutations:
+            with self.subTest(bad_counts=label):
+                self.assertFalse(quality.current(bad_rep, "new", "full"))
