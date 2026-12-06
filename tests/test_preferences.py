@@ -1012,3 +1012,321 @@ class PreferenceValidationTests(unittest.TestCase):
             }
             <= done_codes
         )
+
+    def test_high01_configured_required_sources_reject_optional_or_irrelevant_downgrade(
+        self,
+    ) -> None:
+        # Exact reproduction cases: external mode, receipt task, required_sources=["policy"]
+        downgrade_cases = [
+            (
+                "optional_absent",
+                _source("policy", kind="external", requirement="optional", status="absent"),
+            ),
+            (
+                "optional_unreadable_disclosed",
+                _source(
+                    "policy",
+                    kind="external",
+                    requirement="optional",
+                    status="unreadable",
+                    disclosed=True,
+                ),
+            ),
+            (
+                "optional_read_truncated",
+                _source(
+                    "policy",
+                    kind="external",
+                    requirement="optional",
+                    status="read",
+                    target_matched=True,
+                    content_read=True,
+                    complete=False,
+                    truncated=True,
+                ),
+            ),
+            (
+                "optional_complete_read",
+                _source(
+                    "policy",
+                    kind="external",
+                    requirement="optional",
+                    status="read",
+                    target_matched=True,
+                    content_read=True,
+                    complete=True,
+                    truncated=False,
+                ),
+            ),
+            (
+                "irrelevant_skipped",
+                _source(
+                    "policy",
+                    kind="external",
+                    requirement="irrelevant",
+                    status="skipped_irrelevant",
+                    target_matched=False,
+                    content_read=False,
+                ),
+            ),
+        ]
+
+        for label, src in downgrade_cases:
+            with self.subTest(case=label):
+                ctx = _context(
+                    mode="external",
+                    task_kind="receipt",
+                    sources=[src],
+                    draft_check={"fields_compared": ["memo"], "mismatches": []},
+                )
+                rep = preferences.validate_preference_context(
+                    ctx, required_sources=["policy"], now=self.NOW
+                )
+                self.assertFalse(rep["valid"], f"{label} should fail valid")
+                self.assertFalse(rep["draft_ready"], f"{label} should fail draft_ready")
+                codes = {i["code"] for i in rep["issues"]}
+                self.assertIn("configured_source_not_required", codes)
+                for issue in rep["issues"]:
+                    self.assertNotIn("policy", issue["scope"])
+                    self.assertNotIn("policy", issue["message"])
+
+        # CLI --required-source policy must also exit 1 for optional+absent / unreadable / truncated
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            now_live = datetime.now(timezone.utc)
+            sealed_draft = {
+                "id": "00000000-0000-4000-8000-000000000101",
+                "operation": "create",
+                "created_at": now_live.isoformat(),
+                "plan_id": "plan-1",
+                "payload": {"memo": "Clean synthetic memo"},
+                "proposal": None,
+                "before_fingerprint": None,
+                "before_invariants": None,
+                "before_summary": None,
+                "before_detail": None,
+                "changes": {"memo": "Clean synthetic memo"},
+                "summary": {},
+                "status": "pending",
+                "stage": "drafted",
+            }
+            store.save_draft(sealed_draft)
+
+            for label, src in downgrade_cases[:4]:
+                with self.subTest(cli_case=label):
+                    ctx_path = root / f"{label}.json"
+                    ctx_path.write_text(
+                        json.dumps(
+                            _context(
+                                mode="external",
+                                task_kind="receipt",
+                                checked_at=now_live.isoformat(),
+                                sources=[src],
+                                draft_check={"fields_compared": ["memo"], "mismatches": []},
+                            )
+                        )
+                    )
+                    os.chmod(ctx_path, 0o600)
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        code = cli.main(
+                            [
+                                "preferences",
+                                "validate",
+                                "--context",
+                                str(ctx_path),
+                                "--required-source",
+                                "policy",
+                            ],
+                            store=store,
+                        )
+                    self.assertEqual(code, 1)
+                    parsed = json.loads(out.getvalue())
+                    self.assertFalse(parsed["valid"])
+                    self.assertFalse(parsed["draft_ready"])
+
+            # Sealed pre_apply phase also rejects downgraded required source
+            pre_ctx_path = root / "pre_apply_downgrade.json"
+            pre_ctx_path.write_text(
+                json.dumps(
+                    _context(
+                        mode="external",
+                        task_kind="receipt",
+                        phase="pre_apply",
+                        checked_at=now_live.isoformat(),
+                        sources=[
+                            _source(
+                                "policy",
+                                kind="external",
+                                requirement="optional",
+                                status="read",
+                                target_matched=True,
+                                content_read=True,
+                            )
+                        ],
+                        draft_check={"fields_compared": ["memo"], "mismatches": []},
+                    )
+                )
+            )
+            os.chmod(pre_ctx_path, 0o600)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(
+                    [
+                        "preferences",
+                        "validate",
+                        "--context",
+                        str(pre_ctx_path),
+                        "--draft-id",
+                        sealed_draft["id"],
+                        "--required-source",
+                        "policy",
+                    ],
+                    store=store,
+                )
+            self.assertEqual(code, 1)
+
+        # Multiple repeated IDs, missing, malformed, metadata-only, target-mismatched, conflicting group
+        bad_required_cases = [
+            (
+                "missing_second",
+                [_source("policy", kind="external", requirement="required")],
+                ["policy", "accounts"],
+                "missing_configured_source",
+            ),
+            (
+                "malformed_required",
+                [_source("policy", kind="external", requirement="required", status="malformed")],
+                ["policy", "policy"],
+                "required_source_malformed",
+            ),
+            (
+                "metadata_only_required",
+                [
+                    _source(
+                        "policy",
+                        kind="external",
+                        requirement="required",
+                        status="read",
+                        content_read=False,
+                        metadata_only=True,
+                    )
+                ],
+                ["policy"],
+                "metadata_only_read",
+            ),
+            (
+                "target_mismatch_required",
+                [
+                    _source(
+                        "policy",
+                        kind="external",
+                        requirement="required",
+                        status="read",
+                        target_matched=False,
+                    )
+                ],
+                ["policy"],
+                "target_mismatch",
+            ),
+            (
+                "conflicting_group_required",
+                [
+                    _source(
+                        "policy",
+                        kind="external",
+                        requirement="required",
+                        revision="12",
+                        revision_group="bundle",
+                    ),
+                    _source(
+                        "guide",
+                        kind="external",
+                        requirement="required",
+                        revision="11",
+                        revision_group="bundle",
+                    ),
+                ],
+                ["policy", "guide"],
+                "incoherent_revision_group",
+            ),
+        ]
+        for label, srcs, reqs, expected_code in bad_required_cases:
+            with self.subTest(bad_case=label):
+                rep = preferences.validate_preference_context(
+                    _context(
+                        mode="external",
+                        task_kind="receipt",
+                        sources=srcs,
+                        draft_check={"fields_compared": ["memo"], "mismatches": []},
+                    ),
+                    required_sources=reqs,
+                    now=self.NOW,
+                )
+                self.assertFalse(rep["valid"])
+                self.assertFalse(rep["draft_ready"])
+                self.assertIn(expected_code, {i["code"] for i in rep["issues"]})
+
+        # Positive controls:
+        # 1) Complete required read + ordinary absent optional outside inventory
+        ok_complete = preferences.validate_preference_context(
+            _context(
+                mode="external",
+                task_kind="receipt",
+                sources=[
+                    _source("policy", kind="external", requirement="required", revision="4"),
+                    _source("extra-opt", kind="external", requirement="optional", status="absent"),
+                ],
+                draft_check={"fields_compared": ["memo"], "mismatches": []},
+            ),
+            required_sources=["policy", "policy"],
+            now=self.NOW,
+        )
+        self.assertTrue(ok_complete["valid"], ok_complete["issues"])
+
+        # 2) Valid explicitly authorized disclosed fallback with documented basis
+        ok_fallback = preferences.validate_preference_context(
+            _context(
+                mode="external",
+                task_kind="receipt",
+                sources=[
+                    _source(
+                        "policy",
+                        kind="external",
+                        requirement="required",
+                        status="unreadable",
+                        disclosed=True,
+                        fallback_used=True,
+                        fallback_authorized=True,
+                        fallback_basis="User approved temporary fallback after outage disclosure",
+                    )
+                ],
+                draft_check={"fields_compared": ["memo"], "mismatches": []},
+            ),
+            required_sources=["policy"],
+            now=self.NOW,
+        )
+        self.assertTrue(ok_fallback["valid"], ok_fallback["issues"])
+
+        # 3) Unrelated task exception preserves skipped irrelevant source
+        ok_unrelated = preferences.validate_preference_context(
+            _context(
+                mode="external",
+                task_kind="unrelated",
+                sources=[
+                    _source(
+                        "policy",
+                        kind="external",
+                        requirement="irrelevant",
+                        status="skipped_irrelevant",
+                        target_matched=False,
+                        content_read=False,
+                    )
+                ],
+                draft_check={"fields_compared": [], "mismatches": []},
+            ),
+            required_sources=["policy"],
+            now=self.NOW,
+        )
+        self.assertTrue(ok_unrelated["valid"], ok_unrelated["issues"])

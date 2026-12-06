@@ -38,9 +38,9 @@ def main() -> None:
     orig_extract = preferences._extract_draft_memos
 
     def drop_source_issue(code: str):
-        def broken(raw_source, *, index, mode, seen_ids, issues):
+        def broken(raw_source, *, index, mode, seen_ids, issues, **kwargs):
             result = orig_source(
-                raw_source, index=index, mode=mode, seen_ids=seen_ids, issues=issues
+                raw_source, index=index, mode=mode, seen_ids=seen_ids, issues=issues, **kwargs
             )
             _suppress_issue(issues, code)
             return result
@@ -198,6 +198,14 @@ def main() -> None:
             "_check_mixed_mode_kinds",
             lambda *a, **kw: None,
             CONTRACT + "test_m2_mixed_inventory_collisions_and_required_sources",
+        ),
+        (
+            "allow_configured_required_source_downgrade",
+            preferences,
+            "_resolve_configured_requirement",
+            lambda source_id, requirement, **kw: requirement,
+            CONTRACT
+            + "test_high01_configured_required_sources_reject_optional_or_irrelevant_downgrade",
         ),
     ]
 

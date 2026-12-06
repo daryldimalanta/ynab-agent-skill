@@ -831,7 +831,7 @@ def _add_preferences_parser(commands: argparse._SubParsersAction[argparse.Argume
     prefs_validate.add_argument(
         "--required-source",
         action="append",
-        help="Configured safe preference source ID that must be covered by the context (repeatable)",
+        help="Configured safe preference source ID that must be present and marked required for applicable tasks (repeatable)",
     )
 
 

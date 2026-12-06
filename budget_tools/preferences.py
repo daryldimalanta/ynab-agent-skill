@@ -474,6 +474,42 @@ def _check_unavailable_source_disclosure(
         )
 
 
+def _normalize_required_sources(required_sources: Sequence[str] | None) -> tuple[str, ...]:
+    if required_sources is None:
+        return ()
+    if isinstance(required_sources, (str, bytes)) or not isinstance(required_sources, Sequence):
+        raise PreferenceValidationError("required_sources must be a sequence of safe labels")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for idx, raw_req in enumerate(required_sources):
+        req_id = _validate_safe_label(raw_req, f"required_sources[{idx}]")
+        if req_id not in seen:
+            seen.add(req_id)
+            normalized.append(req_id)
+    return tuple(normalized)
+
+
+def _resolve_configured_requirement(
+    source_id: str,
+    requirement: str,
+    *,
+    scope: str,
+    configured_required: frozenset[str],
+    issues: list[dict[str, str]],
+) -> str:
+    if source_id in configured_required:
+        if requirement != "required":
+            issues.append(
+                _issue(
+                    "configured_source_not_required",
+                    scope,
+                    "Configured required preference source must declare requirement as required",
+                )
+            )
+        return "required"
+    return requirement
+
+
 def _check_source_entry(
     raw_source: Any,
     *,
@@ -481,6 +517,7 @@ def _check_source_entry(
     mode: str,
     seen_ids: set[str],
     issues: list[dict[str, str]],
+    configured_required: frozenset[str] = frozenset(),
 ) -> SourceRecord:
     scope = f"sources[{index}]"
     source = _require_dict(raw_source, scope)
@@ -500,13 +537,21 @@ def _check_source_entry(
     if status not in SOURCE_STATUSES:
         raise PreferenceValidationError(f"Invalid source status at {scope}")
 
+    effective_requirement = _resolve_configured_requirement(
+        source_id,
+        requirement,
+        scope=scope,
+        configured_required=configured_required,
+        issues=issues,
+    )
+
     _check_source_mode_compatibility(mode, kind, scope, issues)
     disclosed = _require_bool(source.get("disclosed", False), f"{scope}.disclosed")
     fallback_used = _check_source_fallback(
         source,
         scope=scope,
         status=status,
-        requirement=requirement,
+        requirement=effective_requirement,
         disclosed=disclosed,
         issues=issues,
     )
@@ -520,19 +565,25 @@ def _check_source_entry(
         revision_group = _validate_safe_label(revision_group, f"{scope}.revision_group")
 
     if status == "skipped_irrelevant":
-        if requirement != "irrelevant":
+        if effective_requirement != "irrelevant":
             issues.append(
                 _issue("skipped_relevant_source", scope, "Only irrelevant sources may be skipped")
             )
         return SourceRecord(source_id, kind, requirement, status, None, None)
 
     if status == "read":
-        _check_read_source_completeness(source, scope=scope, requirement=requirement, issues=issues)
+        _check_read_source_completeness(
+            source, scope=scope, requirement=effective_requirement, issues=issues
+        )
         return SourceRecord(source_id, kind, requirement, status, revision, revision_group)
 
     if not fallback_used:
         _check_unavailable_source_disclosure(
-            status, scope=scope, requirement=requirement, disclosed=disclosed, issues=issues
+            status,
+            scope=scope,
+            requirement=effective_requirement,
+            disclosed=disclosed,
+            issues=issues,
         )
     return SourceRecord(source_id, kind, requirement, status, None, None)
 
@@ -1144,24 +1195,21 @@ def _check_maintenance_obligations(
 
 
 def _check_required_source_coverage(
-    required_sources: Sequence[str] | None,
+    required_sources: tuple[str, ...],
     sources_meta: Sequence[SourceRecord],
     *,
-    task_kind: str,
     issues: list[dict[str, str]],
 ) -> None:
-    if required_sources is None:
+    if not required_sources:
         return
     by_id = {row.id: row for row in sources_meta}
-    for idx, raw_req in enumerate(required_sources):
-        req_id = _validate_safe_label(raw_req, f"required_sources[{idx}]")
-        entry = by_id.get(req_id)
-        if entry is None or (task_kind != "unrelated" and entry.requirement == "irrelevant"):
+    for idx, req_id in enumerate(required_sources):
+        if req_id not in by_id:
             issues.append(
                 _issue(
                     "missing_configured_source",
-                    "required_sources",
-                    "A configured required preference source is missing or marked irrelevant",
+                    f"required_sources[{idx}]",
+                    "A configured required preference source is missing",
                 )
             )
 
@@ -1212,6 +1260,11 @@ def validate_preference_context(
             )
         )
 
+    normalized_required = _normalize_required_sources(required_sources)
+    configured_required = (
+        frozenset(normalized_required) if task_kind != "unrelated" else frozenset()
+    )
+
     seen_source_ids: set[str] = set()
     sources_meta: list[SourceRecord] = [
         _check_source_entry(
@@ -1220,6 +1273,7 @@ def validate_preference_context(
             mode=mode,
             seen_ids=seen_source_ids,
             issues=draft_issues,
+            configured_required=configured_required,
         )
         for index, raw_source in enumerate(raw_sources)
     ]
@@ -1227,9 +1281,7 @@ def validate_preference_context(
     if mode == "mixed" and raw_sources:
         _check_mixed_mode_kinds(sources_meta, draft_issues)
 
-    _check_required_source_coverage(
-        required_sources, sources_meta, task_kind=task_kind, issues=draft_issues
-    )
+    _check_required_source_coverage(normalized_required, sources_meta, issues=draft_issues)
 
     raw_expected = _require_dict(data.get("expected_revisions", {}), "expected_revisions")
     expected_revisions = {
