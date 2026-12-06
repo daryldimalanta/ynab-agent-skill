@@ -15,8 +15,19 @@ from tools import consistency, quality
 
 class QualityTests(unittest.TestCase):
     def test_mutation_results_reject_missing_faults_bad_control_and_errors(self):
-        control = {'control': {'tests': 1, 'errors': 0, 'failures': 0}}
-        fault = {'fault': 'synthetic', 'tests': 1, 'errors': 0, 'detected': True, 'exercised': True}
+        control = {'control': {'tests': 1, 'errors': 0, 'failures': 0, 'skipped': 0}}
+        target = 'tests.test_example.ExampleTests.test_case'
+        fault = {
+            'fault': 'synthetic',
+            'tests': 1,
+            'failures': 1,
+            'errors': 0,
+            'skipped': 0,
+            'detected': True,
+            'exercised': True,
+            'target_tests': [target],
+            'failed_tests': [target],
+        }
         def check(c, f, expected=1):
             return quality.mutation_result(json.dumps(c) + '\n' + json.dumps(f), expected)['passed']
         self.assertTrue(check(control, fault))
@@ -300,3 +311,214 @@ for path in (sys.argv[1] + '/fictional.txt', sys.argv[2] + '/bridge/fictional.tx
             os.mkfifo(root / 'tools/source_manifest.txt')
             with self.assertRaisesRegex(ValueError, 'regular file'):
                 consistency.files(root)
+
+    def test_low03_mutation_result_requires_genuine_execution_exercise_and_targeted_failures(self):
+        def check_lines(rows, expected=1):
+            return quality.mutation_result(
+                '\n'.join(json.dumps(row) for row in rows), expected
+            )['passed']
+
+        good_control = {'control': {'tests': 2, 'failures': 0, 'errors': 0, 'skipped': 0}}
+        target = 'tests.test_example.ExampleTests.test_target'
+        good_fault = {
+            'fault': 'synthetic_fault',
+            'tests': 1,
+            'failures': 1,
+            'errors': 0,
+            'skipped': 0,
+            'exercised': True,
+            'detected': True,
+            'target_tests': [target],
+            'failed_tests': [target],
+        }
+        self.assertTrue(check_lines([good_control, good_fault], 1))
+
+        # Exact audit defect: tests=0, failures=0, errors=0, detected=True, no exercised
+        audit_noop = {
+            'fault': 'noop',
+            'tests': 0,
+            'failures': 0,
+            'errors': 0,
+            'detected': True,
+        }
+        self.assertFalse(check_lines([good_control, audit_noop], 1))
+
+        # Historical incomplete positive fixture shape must now be rejected explicitly
+        legacy_incomplete_control = {'control': {'tests': 1, 'errors': 0, 'failures': 0}}
+        legacy_incomplete_fault = {
+            'fault': 'synthetic',
+            'tests': 1,
+            'errors': 0,
+            'detected': True,
+            'exercised': True,
+        }
+        self.assertFalse(check_lines([legacy_incomplete_control, legacy_incomplete_fault], 1))
+        self.assertFalse(check_lines([good_control, legacy_incomplete_fault], 1))
+
+        # Single-suite negative matrix
+        bad_single_variants = [
+            ('missing_exercised', {k: v for k, v in good_fault.items() if k != 'exercised'}),
+            ('exercised_false', dict(good_fault, exercised=False)),
+            ('exercised_int', dict(good_fault, exercised=1)),
+            ('detected_false', dict(good_fault, detected=False)),
+            ('detected_int', dict(good_fault, detected=1)),
+            ('tests_zero', dict(good_fault, tests=0)),
+            ('tests_bool', dict(good_fault, tests=True)),
+            ('tests_neg', dict(good_fault, tests=-1)),
+            ('failures_zero', dict(good_fault, failures=0)),
+            ('failures_bool', dict(good_fault, failures=True)),
+            ('failures_neg', dict(good_fault, failures=-1)),
+            ('errors_nonzero', dict(good_fault, errors=1)),
+            ('skipped_nonzero', dict(good_fault, skipped=1)),
+            ('missing_skipped', {k: v for k, v in good_fault.items() if k != 'skipped'}),
+            ('missing_target_tests', {k: v for k, v in good_fault.items() if k != 'target_tests'}),
+            ('empty_failed_tests', dict(good_fault, failed_tests=[])),
+            (
+                'wrong_assertion_target',
+                dict(good_fault, failed_tests=['tests.test_other.OtherTests.test_unrelated']),
+            ),
+            ('subtest_failures_gt_tests_missing_ids', dict(good_fault, failures=3, failed_tests=[])),
+        ]
+        for label, bad_fault in bad_single_variants:
+            with self.subTest(single_bad=label):
+                self.assertFalse(check_lines([good_control, bad_fault], 1))
+
+        # Valid subTest case: 1 test method with multiple subTest failures still passes
+        self.assertTrue(check_lines([good_control, dict(good_fault, tests=1, failures=5)], 1))
+
+        # Control negative matrix (skipped, bools, negative, missing skipped)
+        for label, bad_ctrl in (
+            ('control_skipped', {'control': {'tests': 2, 'failures': 0, 'errors': 0, 'skipped': 1}}),
+            ('control_missing_skipped', {'control': {'tests': 2, 'failures': 0, 'errors': 0}}),
+            ('control_bool_tests', {'control': {'tests': True, 'failures': 0, 'errors': 0, 'skipped': 0}}),
+            ('control_neg_errors', {'control': {'tests': 2, 'failures': 0, 'errors': -1, 'skipped': 0}}),
+            ('control_nonzero_failure_count', {'control': {'tests': 2, 'failure_count': 1, 'errors': 0, 'skipped': 0}}),
+        ):
+            with self.subTest(control_bad=label):
+                self.assertFalse(check_lines([bad_ctrl, good_fault], 1))
+
+        # Duplicate fault names rejected
+        self.assertFalse(check_lines([good_control, good_fault, dict(good_fault)], 2))
+
+        # Split-suite (general runner) positive and negative matrix
+        split_control = {'control': {'tests': 10, 'failure_count': 0, 'errors': 0, 'skipped': 0}}
+        baseline_ok_kill = {
+            'tests': 8,
+            'failure_count': 1,
+            'errors': 0,
+            'skipped': 0,
+            'exercised': True,
+            'detected': True,
+            'target_tests': ['tests.test_receipts'],
+            'failed_tests': ['tests.test_receipts.ReceiptTests.test_split'],
+        }
+        added_clean_pass = {
+            'tests': 2,
+            'failure_count': 0,
+            'errors': 0,
+            'skipped': 0,
+            'exercised': False,
+            'detected': False,
+            'target_tests': ['tests.test_receipt_contract_workflow'],
+            'failed_tests': [],
+        }
+        good_split = {
+            'fault': 'drop_split_memos',
+            'baseline_suite': baseline_ok_kill,
+            'added_contract_suite': added_clean_pass,
+            'exercised': True,
+            'combined_detected': True,
+        }
+        # One suite kills while the other executes cleanly: must pass
+        self.assertTrue(check_lines([split_control, good_split], 1))
+
+        bad_split_variants = [
+            (
+                'unexercised_suite_with_failure',
+                dict(
+                    good_split,
+                    added_contract_suite=dict(
+                        added_clean_pass,
+                        failure_count=1,
+                        exercised=False,
+                        detected=False,
+                        failed_tests=['tests.test_receipt_contract_workflow.FlowTests.test_a'],
+                    ),
+                ),
+            ),
+            (
+                'neither_suite_killed',
+                dict(
+                    good_split,
+                    baseline_suite=dict(
+                        baseline_ok_kill, failure_count=0, detected=False, failed_tests=[]
+                    ),
+                ),
+            ),
+            (
+                'split_skipped',
+                dict(good_split, added_contract_suite=dict(added_clean_pass, skipped=1)),
+            ),
+            (
+                'split_wrong_target',
+                dict(
+                    good_split,
+                    baseline_suite=dict(
+                        baseline_ok_kill,
+                        failed_tests=['tests.test_unrelated.UnrelatedTests.test_x'],
+                    ),
+                ),
+            ),
+            (
+                'split_missing_exercised',
+                {k: v for k, v in good_split.items() if k != 'exercised'},
+            ),
+        ]
+        for label, bad_split in bad_split_variants:
+            with self.subTest(split_bad=label):
+                self.assertFalse(check_lines([split_control, bad_split], 1))
+
+        # current() must reject a full report containing a mutation entry with missing evidence
+        core_ok = {
+            'passed': True,
+            'exit_code': 0,
+            'terminal_status': 'completed',
+            'tests': 10,
+            'failures': 0,
+            'errors': 0,
+            'skipped': 0,
+        }
+        cons_ok = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed', 'issues': []}
+        full_checks = [cons_ok, core_ok, core_ok]
+        for module_name, expected_count in quality.MUTATIONS:
+            full_checks.append(
+                {
+                    'command': ['python3', '-B', '-m', module_name],
+                    'passed': True,
+                    'exit_code': 0,
+                    'terminal_status': 'completed',
+                    'control': good_control['control'],
+                    'faults': [
+                        dict(good_fault, fault=f'fault_{idx}') for idx in range(expected_count)
+                    ],
+                }
+            )
+        valid_full = {
+            'source_digest': 'abc',
+            'status': 'passed',
+            'mode': 'full',
+            'checks': full_checks,
+        }
+        self.assertTrue(quality.current(valid_full, 'abc', 'full'))
+        self.assertFalse(quality.current(valid_full, 'stale-digest', 'full'))
+
+        tampered_checks = list(full_checks)
+        tampered_checks[3] = dict(
+            tampered_checks[3],
+            faults=[
+                dict(legacy_incomplete_fault, fault=f'fault_{idx}')
+                for idx in range(quality.MUTATIONS[0][1])
+            ],
+        )
+        tampered_full = dict(valid_full, checks=tampered_checks)
+        self.assertFalse(quality.current(tampered_full, 'abc', 'full'))

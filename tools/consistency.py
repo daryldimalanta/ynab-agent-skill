@@ -109,6 +109,23 @@ def check(root):
     for name in SKILL_FILES:
         if "skills/ynab-agent-skill/" + name not in names:
             errors.append("Installer artifact absent from source manifest: " + name)
+    from tools.quality import MUTATIONS
+
+    expected_runners = [module for module, _ in MUTATIONS]
+    if len(expected_runners) != len(set(expected_runners)):
+        errors.append("Duplicate mutation runner listed in tools.quality.MUTATIONS")
+    for module, count in MUTATIONS:
+        if type(count) is not int or count <= 0:
+            errors.append("Invalid expected fault count for mutation runner: " + str(module))
+    actual_runners = {
+        name[:-3].replace("/", ".")
+        for name in names
+        if name.startswith("validation/audit_") and name.endswith("_checks.py")
+    }
+    if set(expected_runners) != actual_runners:
+        errors.append(
+            "Mutation runner inventory mismatch between source manifest and tools.quality"
+        )
     for name in names:
         if name.endswith(".md") and name not in {"VALIDATION.md", "PRIVACY_REVIEW.md"}:
             for target in re.findall(r"\]\(([^)]+)\)", (root / name).read_text()):

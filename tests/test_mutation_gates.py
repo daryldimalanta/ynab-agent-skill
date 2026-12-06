@@ -66,6 +66,13 @@ class MutationGateTests(unittest.TestCase):
     def test_empty_control_invalidates_experiment(self):
         self.reject(self.result(tests=0), self.result())
 
+    def test_skipped_test_invalidates_experiment(self):
+        self.reject(self.result(skipped=1), self.result())
+        self.reject(
+            self.result(),
+            self.result(failures=1, failure_count=1, detected=True, skipped=1),
+        )
+
 
 class PatchEverywhereTests(unittest.TestCase):
     """Moved helpers must be replaced in every module that calls them."""

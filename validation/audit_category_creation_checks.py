@@ -18,7 +18,7 @@ SAFETY = "validation.test_category_creation_safety.CategoryCreationSafetyTests."
 ALT_GROUP = "10000000-0000-4000-8000-000000000001"
 
 
-def run(names: list[str]) -> dict[str, int]:
+def run(names: list[str]) -> dict[str, object]:
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(
         unittest.defaultTestLoader.loadTestsFromNames(names)
     )
@@ -26,6 +26,10 @@ def run(names: list[str]) -> dict[str, int]:
         "tests": result.testsRun,
         "failures": len(result.failures),
         "errors": len(result.errors),
+        "skipped": len(result.skipped),
+        "failed_tests": list(
+            dict.fromkeys(getattr(case, "test_case", case).id() for case, _ in result.failures)
+        ),
     }
 
 
@@ -179,7 +183,12 @@ def main() -> None:
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))
     print(json.dumps({"control": control}), flush=True)
-    if not control["tests"] or control["failures"] or control["errors"]:
+    if (
+        not control["tests"]
+        or control["failures"]
+        or control["errors"]
+        or control.get("skipped", 0)
+    ):
         raise SystemExit("Category creation controls must pass before mutation")
 
     invalid = []
@@ -192,10 +201,22 @@ def main() -> None:
 
         with patch.object(module, symbol, tracked):
             result = run([test])
-        detected = bool(exercised) and result["failures"] > 0 and result["errors"] == 0
+        detected = (
+            bool(exercised)
+            and bool(result["tests"])
+            and int(result["failures"]) > 0
+            and result["errors"] == 0
+            and result.get("skipped", 0) == 0
+        )
         print(
             json.dumps(
-                {"fault": name, **result, "exercised": bool(exercised), "detected": detected}
+                {
+                    "fault": name,
+                    **result,
+                    "target_tests": [test],
+                    "exercised": bool(exercised),
+                    "detected": detected,
+                }
             ),
             flush=True,
         )

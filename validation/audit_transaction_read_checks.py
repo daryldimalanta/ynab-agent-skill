@@ -22,14 +22,28 @@ SUITE = "tests.test_transaction_reads.PostedTransactionTests"
 
 def run(names):
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(
-        unittest.defaultTestLoader.loadTestsFromNames(names))
-    return {"tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors)}
+        unittest.defaultTestLoader.loadTestsFromNames(names)
+    )
+    return {
+        "tests": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "skipped": len(result.skipped),
+        "failed_tests": list(
+            dict.fromkeys(getattr(case, "test_case", case).id() for case, _ in result.failures)
+        ),
+    }
 
 
 def main():
     control = run([SUITE])
     print(json.dumps({"control": control}), flush=True)
-    if control["errors"] or control["failures"] or not control["tests"]:
+    if (
+        control["errors"]
+        or control["failures"]
+        or control.get("skipped", 0)
+        or not control["tests"]
+    ):
         raise SystemExit("The unmodified read-contract tests must pass")
 
     safe_id, detail, summary, query = api._safe_id, transactions._transaction_detail, transactions._transaction_summary, transactions._transaction_query
@@ -94,12 +108,30 @@ def main():
     ]
     invalid = []
     for name, modules, symbol, broken, test in faults:
+        target = SUITE + "." + test
         injection = MagicMock(side_effect=broken)
         with patch_everywhere(symbol, injection, modules):
-            result = run([SUITE + "." + test])
+            result = run([target])
         exercised = injection.call_count > 0
-        detected = exercised and result["failures"] > 0 and result["errors"] == 0
-        print(json.dumps({"fault": name, **result, "exercised": exercised, "detected": detected}), flush=True)
+        detected = (
+            exercised
+            and bool(result["tests"])
+            and result["failures"] > 0
+            and result["errors"] == 0
+            and result.get("skipped", 0) == 0
+        )
+        print(
+            json.dumps(
+                {
+                    "fault": name,
+                    **result,
+                    "target_tests": [target],
+                    "exercised": exercised,
+                    "detected": detected,
+                }
+            ),
+            flush=True,
+        )
         if not detected:
             invalid.append(name)
     if invalid:

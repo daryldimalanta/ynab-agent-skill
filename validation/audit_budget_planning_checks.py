@@ -16,14 +16,28 @@ SUITE = "tests.test_budget_planning.BudgetPlanningTests"
 
 def run(names):
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(
-        unittest.defaultTestLoader.loadTestsFromNames(names))
-    return {"tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors)}
+        unittest.defaultTestLoader.loadTestsFromNames(names)
+    )
+    return {
+        "tests": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "skipped": len(result.skipped),
+        "failed_tests": list(
+            dict.fromkeys(getattr(case, "test_case", case).id() for case, _ in result.failures)
+        ),
+    }
 
 
 def main():
     control = run([SUITE])
     print(json.dumps({"control": control}), flush=True)
-    if control["errors"] or control["failures"] or not control["tests"]:
+    if (
+        control["errors"]
+        or control["failures"]
+        or control.get("skipped", 0)
+        or not control["tests"]
+    ):
         raise SystemExit("Unmodified budget tests must pass before injecting faults")
     original_records = planning._records
     original_update = YnabClient.update_month_category
@@ -59,12 +73,30 @@ def main():
     ]
     invalid = []
     for name, module, symbol, broken, test in faults:
+        target = SUITE + "." + test
         # autospec preserves method binding when patching the API class.
         with patch.object(module, symbol, autospec=True, side_effect=broken) as injection:
-            result = run([SUITE + "." + test])
+            result = run([target])
         exercised = injection.call_count > 0
-        detected = exercised and result["failures"] > 0 and result["errors"] == 0
-        print(json.dumps({"fault": name, **result, "exercised": exercised, "detected": detected}), flush=True)
+        detected = (
+            exercised
+            and bool(result["tests"])
+            and result["failures"] > 0
+            and result["errors"] == 0
+            and result.get("skipped", 0) == 0
+        )
+        print(
+            json.dumps(
+                {
+                    "fault": name,
+                    **result,
+                    "target_tests": [target],
+                    "exercised": exercised,
+                    "detected": detected,
+                }
+            ),
+            flush=True,
+        )
         if not detected:
             invalid.append(name)
     if invalid:
