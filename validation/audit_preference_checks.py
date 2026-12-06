@@ -9,7 +9,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from budget_tools import preferences
+from budget_tools import cli, preferences
 
 CONTRACT = "tests.test_preferences.PreferenceValidationTests."
 SAFETY = "validation.test_preference_safety.PreferenceSafetyTests."
@@ -224,6 +224,13 @@ def main() -> None:
                 list(raw_unresolved),
             ),
             CONTRACT + "test_medium02_prevents_reflection_of_valid_looking_private_tokens",
+        ),
+        (
+            "treat_empty_draft_id_as_omitted",
+            cli,
+            "_load_optional_preference_draft",
+            lambda store, draft_id: store.load_draft(draft_id) if draft_id else None,
+            CONTRACT + "test_low01_empty_and_malformed_cli_draft_id_rejected",
         ),
     ]
 

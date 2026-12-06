@@ -1568,3 +1568,156 @@ class PreferenceValidationTests(unittest.TestCase):
             self._validate(dup_ctx)
         for canary in all_canaries:
             self.assertNotIn(canary, str(exc_ctx.exception))
+
+    def test_low01_empty_and_malformed_cli_draft_id_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            now_dt = datetime.now(timezone.utc)
+            canary_secret = "SYNTH-PRIV-CANARY-LOW01"
+
+            draft_ctx_path = root / "draft_ctx.json"
+            draft_ctx_path.write_text(
+                json.dumps(_context(phase="draft", checked_at=now_dt.isoformat()))
+            )
+            os.chmod(draft_ctx_path, 0o600)
+
+            pre_ctx_path = root / "pre_ctx.json"
+            pre_ctx_path.write_text(
+                json.dumps(_context(phase="pre_apply", checked_at=now_dt.isoformat()))
+            )
+            os.chmod(pre_ctx_path, 0o600)
+
+            def run_cli(argv: list[str]) -> tuple[int, str, str]:
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = cli.main(argv, store=store)
+                return code, out.getvalue(), err.getvalue()
+
+            # 1) Empty string, whitespace, and malformed --draft-id must fail cleanly in draft phase
+            for bad_id in ("", "   ", f"../{canary_secret}"):
+                with self.subTest(bad_draft_id=bad_id):
+                    code, stdout, stderr = run_cli(
+                        [
+                            "preferences",
+                            "validate",
+                            "--context",
+                            str(draft_ctx_path),
+                            "--draft-id",
+                            bad_id,
+                        ]
+                    )
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(stdout, "")
+                    self.assertIn("Invalid draft id", stderr)
+                    self.assertNotIn(canary_secret, stdout + stderr)
+
+            # 2) Omitted --draft-id in draft phase remains supported
+            code, stdout, stderr = run_cli(
+                ["preferences", "validate", "--context", str(draft_ctx_path)]
+            )
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(json.loads(stdout)["valid"])
+
+            # 3) Missing --draft-id in pre_apply phase fails with missing_pre_apply_draft
+            code, stdout, stderr = run_cli(
+                ["preferences", "validate", "--context", str(pre_ctx_path)]
+            )
+            self.assertEqual(code, 1)
+            report = json.loads(stdout)
+            self.assertFalse(report["valid"])
+            self.assertIn("missing_pre_apply_draft", {i["code"] for i in report["issues"]})
+
+            # 4) Valid sealed draft ID passes pre_apply
+            valid_id = "11111111-1111-4111-8111-111111111111"
+            valid_draft: dict[str, object] = {
+                "id": valid_id,
+                "created_at": (now_dt - timedelta(minutes=2)).isoformat(),
+                "operation": "create",
+                "payload": {"memo": "Fictional Store - Supplies"},
+            }
+            store.save_draft(valid_draft)
+            code, stdout, stderr = run_cli(
+                [
+                    "preferences",
+                    "validate",
+                    "--context",
+                    str(pre_ctx_path),
+                    "--draft-id",
+                    valid_id,
+                ]
+            )
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(json.loads(stdout)["valid"])
+
+            # 5) Wrong identity (filename UUID != draft["id"]) rejected
+            wrong_id = "22222222-2222-4222-8222-222222222222"
+            wrong_path = store.draft_path(wrong_id)
+            wrong_path.write_text(store.draft_path(valid_id).read_text())
+            os.chmod(wrong_path, 0o600)
+            code, stdout, stderr = run_cli(
+                [
+                    "preferences",
+                    "validate",
+                    "--context",
+                    str(pre_ctx_path),
+                    "--draft-id",
+                    wrong_id,
+                ]
+            )
+            self.assertNotEqual(code, 0)
+            self.assertEqual(stdout, "")
+            self.assertIn("Draft identity", stderr)
+
+            # 6) Expired draft (>24h) rejected in pre_apply
+            expired_id = "33333333-3333-4333-8333-333333333333"
+            store.save_draft(
+                {
+                    "id": expired_id,
+                    "created_at": (now_dt - timedelta(hours=25)).isoformat(),
+                    "operation": "create",
+                    "payload": {"memo": "Fictional Store - Supplies"},
+                }
+            )
+            code, stdout, stderr = run_cli(
+                [
+                    "preferences",
+                    "validate",
+                    "--context",
+                    str(pre_ctx_path),
+                    "--draft-id",
+                    expired_id,
+                ]
+            )
+            self.assertNotEqual(code, 0)
+            self.assertEqual(stdout, "")
+            self.assertIn("older than 24 hours", stderr)
+
+            # 7) Tampered draft (review_digest mismatch) rejected
+            tampered_id = "44444444-4444-4444-8444-444444444444"
+            store.save_draft(
+                {
+                    "id": tampered_id,
+                    "created_at": (now_dt - timedelta(minutes=2)).isoformat(),
+                    "operation": "create",
+                    "payload": {"memo": "Fictional Store - Supplies"},
+                }
+            )
+            tampered_path = store.draft_path(tampered_id)
+            tampered_data = json.loads(tampered_path.read_text())
+            tampered_data["payload"]["memo"] = canary_secret
+            tampered_path.write_text(json.dumps(tampered_data))
+            os.chmod(tampered_path, 0o600)
+            code, stdout, stderr = run_cli(
+                [
+                    "preferences",
+                    "validate",
+                    "--context",
+                    str(pre_ctx_path),
+                    "--draft-id",
+                    tampered_id,
+                ]
+            )
+            self.assertNotEqual(code, 0)
+            self.assertEqual(stdout, "")
+            self.assertNotIn(canary_secret, stdout + stderr)

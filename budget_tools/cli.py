@@ -476,11 +476,17 @@ def cmd_drafts(args: argparse.Namespace, store: StateStore) -> None:
     )
 
 
+def _load_optional_preference_draft(
+    store: StateStore, draft_id: str | None
+) -> dict[str, Any] | None:
+    return store.load_draft(draft_id) if draft_id is not None else None
+
+
 def cmd_preferences(args: argparse.Namespace, store: StateStore) -> int:
     if args.preferences_command != "validate":
         raise CliError("Unsupported preferences command")
     context = read_private_json(Path(args.context))
-    draft = store.load_draft(args.draft_id) if args.draft_id else None
+    draft = _load_optional_preference_draft(store, args.draft_id)
     report = preferences.validate_preference_context(
         context,
         draft=draft,
