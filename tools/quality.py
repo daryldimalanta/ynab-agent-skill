@@ -12,14 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-from tools.consistency import digest
+from tools.consistency import InventoryContract, InventoryError, digest, load_mutation_inventory
 from tools.install_skill import InstallError, LocalPaths
 
-# This reviewed inventory is independent of child stdout and saved reports.
-MUTATION_INVENTORY = json.loads(
-    LocalPaths().read(Path(__file__).with_name("mutation_inventory.json"))
-)
-MUTATIONS = tuple((module, len(faults)) for module, faults in MUTATION_INVENTORY.items())
 ORDINARY_CHECKS = (
     ("tools.checks", "consistency"),
     ("tools.checks", "core"),
@@ -28,6 +23,22 @@ ORDINARY_CHECKS = (
 COMMAND_PREFIX = ("python3", "-B", "-m")
 REPORT_SCHEMA_VERSION = 2
 SPLIT_SUITES = ("baseline_suite", "added_contract_suite")
+
+
+def _default_root() -> Path:
+    return Path(__file__).absolute().parents[1]
+
+
+def load_contract(root: Path | str | None = None) -> InventoryContract:
+    return load_mutation_inventory(_default_root() if root is None else root)
+
+
+def __getattr__(name: str):
+    if name == "MUTATION_INVENTORY":
+        return load_contract().inventory
+    if name == "MUTATIONS":
+        return load_contract().mutations
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _is_nonneg_int(value):
@@ -217,10 +228,10 @@ def mutation_result(output, expected, *, inventory=None):
         return {"passed": False, "reason": "Missing or invalid structured mutation results"}
 
 
-def _expected_checks(mode):
+def _expected_checks(mode, contract: InventoryContract | None = None):
     checks = list(ORDINARY_CHECKS)
-    if mode == "full":
-        checks.extend((module, None) for module in MUTATION_INVENTORY)
+    if mode == "full" and contract is not None:
+        checks.extend((module, None) for module in contract.inventory)
     return checks
 
 
@@ -228,7 +239,7 @@ def _report_command(module, kind):
     return (*COMMAND_PREFIX, module, *((kind,) if kind is not None else ()))
 
 
-def _valid_report_check(entry, module, kind):
+def _valid_report_check(entry, module, kind, contract: InventoryContract):
     if (
         entry.get("passed") is not True
         or type(entry.get("exit_code")) is not int
@@ -237,7 +248,7 @@ def _valid_report_check(entry, module, kind):
     ):
         return False
     if kind is None:
-        inventory = MUTATION_INVENTORY[module]
+        inventory = contract.inventory[module]
         return _valid_mutation_payload(
             entry.get("control"), entry.get("faults"), len(inventory), inventory=inventory
         )
@@ -255,8 +266,10 @@ def _valid_report_check(entry, module, kind):
     )
 
 
-def _valid_checks(checks, mode):
-    expected = {_report_command(*check): check for check in _expected_checks(mode)}
+def _valid_checks(checks, mode, contract: InventoryContract | None):
+    if contract is None:
+        return False
+    expected = {_report_command(*check): check for check in _expected_checks(mode, contract)}
     if not isinstance(checks, list) or len(checks) != len(expected):
         return False
     for entry in checks:
@@ -266,24 +279,28 @@ def _valid_checks(checks, mode):
         if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
             return False
         check = expected.pop(tuple(command), None)
-        if check is None or not _valid_report_check(entry, *check):
+        if check is None or not _valid_report_check(entry, *check, contract):
             return False
     return not expected
 
 
-def current(report, source_digest, required_mode=None):
+def current(report, source_digest, required_mode=None, *, root=None):
     if not isinstance(report, dict):
         return False
     mode = report.get("mode")
+    if mode not in ("quick", "full") or (required_mode is not None and mode != required_mode):
+        return False
+    try:
+        contract = load_contract(root)
+    except (InstallError, InventoryError, ValueError):
+        return False
     return (
-        mode in ("quick", "full")
-        and (required_mode is None or mode == required_mode)
-        and type(report.get("schema_version")) is int
+        type(report.get("schema_version")) is int
         and report["schema_version"] == REPORT_SCHEMA_VERSION
         and report.get("source_digest") == source_digest
         and report.get("status") == "passed"
         and "source_changed" not in report
-        and _valid_checks(report.get("checks"), mode)
+        and _valid_checks(report.get("checks"), mode, contract)
     )
 
 
@@ -292,11 +309,22 @@ def main():
     parser.add_argument("mode", choices=("quick", "full"))
     parser.add_argument("--check-report", metavar="LOCAL_REPORT")
     args = parser.parse_args()
-    root = Path(__file__).absolute().parents[1]
+    root = _default_root()
     safe = LocalPaths()
-    safe.check(root)
-    safe.check("/private/tmp")
-    before = digest(root)
+    try:
+        safe.check(root)
+        safe.check("/private/tmp")
+        before = digest(root)
+    except (InstallError, InventoryError, ValueError) as exc:
+        if args.check_report:
+            print("Report is stale or not passed")
+            return 1
+        print("Source verification failed: " + str(exc), file=sys.stderr)
+        return 1
+    try:
+        contract: InventoryContract | None = load_mutation_inventory(root)
+    except (InstallError, InventoryError, ValueError):
+        contract = None
     if args.check_report:
         path = Path(os.path.abspath(args.check_report))
         if path.parent != root / "tmp/quality":
@@ -305,7 +333,7 @@ def main():
             report = json.loads(safe.read(path))
         except (InstallError, OSError, ValueError, RecursionError):
             report = None
-        valid = current(report, before, args.mode)
+        valid = contract is not None and current(report, before, args.mode, root=root)
         print("Report is current and passed" if valid else "Report is stale or not passed")
         return 0 if valid else 1
     report = {
@@ -335,7 +363,7 @@ def main():
             YNAB_TEST_HOME=str(Path.home()),
             PYTHONPATH=str(root / "tools/offline_guard") + os.pathsep + str(root),
         )
-        for module, kind in _expected_checks(args.mode):
+        for module, kind in _expected_checks(args.mode, contract):
             command = [sys.executable, "-B", "-m", module] + ([kind] if kind else [])
             print("Checking " + (kind or module) + "...", flush=True)
             try:
@@ -352,7 +380,8 @@ def main():
                         }
                         print(completed.stderr)
                 else:
-                    inventory = MUTATION_INVENTORY[module]
+                    assert contract is not None
+                    inventory = contract.inventory[module]
                     result = mutation_result(completed.stdout, len(inventory), inventory=inventory)
                 result["passed"] = result.get("passed", False) and completed.returncode == 0
                 result.update(
@@ -374,7 +403,9 @@ def main():
     except ValueError:
         same_source = False
     report["status"] = (
-        "passed" if same_source and _valid_checks(report["checks"], args.mode) else "failed"
+        "passed"
+        if same_source and _valid_checks(report["checks"], args.mode, contract)
+        else "failed"
     )
     if not same_source:
         report["source_changed"] = True
