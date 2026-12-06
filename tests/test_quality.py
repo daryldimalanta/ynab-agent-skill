@@ -205,6 +205,80 @@ def _successful_report(mode):
 
 
 class QualityTests(unittest.TestCase):
+    def test_rejects_contradictory_success_fields(self):
+        original = _successful_report("full")
+        self.assertTrue(quality.current(original, "new", "full"))
+        for key, patch_fields in (
+            ("report", {"source_changed": False}),
+            ("report", {"platform": {"machine": False}}),
+            ("consistency", {"errors": 1}),
+            ("consistency", {"failures": 1}),
+            ("core", {"reason": "failed"}),
+            ("safety", {"reason": "failed"}),
+            ("runner", {"reason": "failed"}),
+            ("control", {"status": "failed"}),
+            ("fault", {"status": "undetected"}),
+            ("fault", {"first_failure": "wrong"}),
+            ("split", {"status": "undetected"}),
+        ):
+            with self.subTest(row=key, fields=patch_fields):
+                report = deepcopy(original)
+                runner = next(
+                    c
+                    for c in report["checks"]
+                    if c["command"][-1] == "validation.audit_preference_checks"
+                )
+                split = next(
+                    c
+                    for c in report["checks"]
+                    if c["command"][-1] == "validation.audit_mutation_checks"
+                )
+                rows = {
+                    "report": report,
+                    **{c["command"][-1]: c for c in report["checks"][:3]},
+                    "runner": runner,
+                    "control": runner["control"],
+                    "fault": runner["faults"][0],
+                    "split": split["faults"][0]["baseline_suite"],
+                }
+                rows[key].update(patch_fields)
+                self.assertFalse(quality.current(report, "new", "full"))
+                selected = split if key == "split" else runner
+                if key in {"control", "fault", "split"}:
+                    output = "\n".join(
+                        json.dumps(row)
+                        for row in [{"control": selected["control"]}, *selected["faults"]]
+                    )
+                    self.assertFalse(
+                        quality.mutation_result(output, len(selected["faults"]))["passed"]
+                    )
+
+    def test_malformed_mutation_output_is_a_controlled_failure(self):
+        for value in (None, [], {}, 42, True, b"{}", "", " ", "bad-json", "[]", "{}"):
+            with self.subTest(kind=type(value)):
+                result = quality.mutation_result(value, 1)
+                self.assertFalse(result["passed"])
+                self.assertIn("reason", result)
+        duplicate = (
+            '{"control": {"tests": 0, "tests": 1, "failures": 0, "errors": 0, "skipped": 0}}'
+        )
+        fault = {
+            "fault": "synthetic",
+            "tests": 1,
+            "failures": 1,
+            "errors": 0,
+            "skipped": 0,
+            "exercised": True,
+            "detected": True,
+            "failed_tests": ["test"],
+            "target_tests": ["test"],
+        }
+        self.assertFalse(quality.mutation_result(duplicate + "\n" + json.dumps(fault), 1)["passed"])
+        envelope = {"control": json.loads(duplicate)["control"], "status": "failed"}
+        self.assertFalse(
+            quality.mutation_result(json.dumps(envelope) + "\n" + json.dumps(fault), 1)["passed"]
+        )
+
     def test_mutation_results_reject_missing_faults_bad_control_and_errors(self):
         control = {"control": {"tests": 1, "errors": 0, "failures": 0, "skipped": 0}}
         target = "tests.test_example.ExampleTests.test_case"
@@ -249,7 +323,7 @@ class QualityTests(unittest.TestCase):
         self.assertIn(("validation.audit_single_category_checks", 5), quality.MUTATIONS)
         self.assertIn(("validation.audit_scheduled_checks", 18), quality.MUTATIONS)
         self.assertIn(("validation.audit_category_creation_checks", 12), quality.MUTATIONS)
-        self.assertIn(("validation.audit_preference_checks", 24), quality.MUTATIONS)
+        self.assertIn(("validation.audit_preference_checks", 25), quality.MUTATIONS)
         report = _successful_report("full")
         self.assertTrue(quality.current(report, "new", "full"))
         report["checks"] = [
@@ -989,6 +1063,29 @@ for path in (sys.argv[1] + '/fictional.txt', sys.argv[2] + '/bridge/fictional.tx
                         lambda d: d["validation.audit_mutation_checks"]["drop_until_date"][
                             "added_contract_suite"
                         ].__setitem__("targets", ["tests.test_preferences"])
+                    ),
+                ),
+                (
+                    "unhashable_single_target",
+                    mutate_obj(
+                        lambda d: d[first_single_runner].__setitem__(first_single_fault, [{}])
+                    ),
+                ),
+                (
+                    "unhashable_split_failure",
+                    mutate_obj(
+                        lambda d: d["validation.audit_mutation_checks"]["drop_until_date"][
+                            "baseline_suite"
+                        ].__setitem__("allowed_failures", [[]])
+                    ),
+                ),
+                (
+                    "fault_name_with_trailing_newline",
+                    mutate_obj(
+                        lambda d: d[first_single_runner].__setitem__(
+                            first_single_fault + "\n",
+                            d[first_single_runner].pop(first_single_fault),
+                        )
                     ),
                 ),
                 ("duplicate_fault_key", duplicate_fault_raw),

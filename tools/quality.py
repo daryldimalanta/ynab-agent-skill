@@ -25,6 +25,52 @@ REPORT_SCHEMA_VERSION = 2
 SPLIT_SUITES = ("baseline_suite", "added_contract_suite")
 
 
+_EXECUTION_FIELDS = {"tests", "errors", "skipped"}
+_CONTROL_FIELDS = _EXECUTION_FIELDS | {"failed_tests", "first_failure"}
+_FAILURE_FIELDS = _CONTROL_FIELDS | {"target_tests", "exercised", "detected"}
+_CHECK_FIELDS = {"command", "exit_code", "terminal_status", "passed"}
+_REPORT_METADATA = {"python", "platform", "revision", "started_at", "finished_at"}
+_REPORT_FIELDS = {"schema_version", "mode", "source_digest", "status", "checks"}
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate structured result key")
+    return result
+
+
+def _decode_result(value):
+    return json.loads(value, object_pairs_hook=_unique_object)
+
+
+def _valid_report_metadata(report):
+    for field in _REPORT_METADATA - {"platform"}:
+        if field in report and not (isinstance(report[field], str) and report[field].strip()):
+            return False
+    if "platform" in report:
+        system = report["platform"]
+        if not (
+            isinstance(system, dict)
+            and set(system) == {"system", "release", "machine"}
+            and all(isinstance(value, str) for value in system.values())
+        ):
+            return False
+    for field in ("started_at", "finished_at"):
+        if field in report:
+            try:
+                if datetime.fromisoformat(report[field]).utcoffset() is None:
+                    return False
+            except ValueError:
+                return False
+    return (
+        "started_at" not in report
+        or "finished_at" not in report
+        or datetime.fromisoformat(report["started_at"])
+        <= datetime.fromisoformat(report["finished_at"])
+    )
+
+
 def _default_root() -> Path:
     return Path(__file__).absolute().parents[1]
 
@@ -86,16 +132,15 @@ def _valid_control(control):
         return False
     if not (_is_nonneg_int(control.get("skipped")) and control["skipped"] == 0):
         return False
-    has_failure_field = False
-    for key in ("failures", "failure_count"):
-        if key in control:
-            has_failure_field = True
-            if not (_is_nonneg_int(control[key]) and control[key] == 0):
-                return False
-    if not has_failure_field:
-        return False
+    count_key = "failure_count" if "failure_count" in control else "failures"
+    allowed = _CONTROL_FIELDS | {count_key}
+    if count_key == "failure_count":
+        allowed |= {"detected"}
     return (
-        control.get("failed_tests", []) == []
+        set(control) <= allowed
+        and _is_nonneg_int(control.get(count_key))
+        and control[count_key] == 0
+        and control.get("failed_tests", []) == []
         and control.get("first_failure") is None
         and control.get("detected", False) is False
     )
@@ -113,7 +158,7 @@ def _valid_failure_counts(row, field):
 
 
 def _valid_split_suite(suite):
-    if not isinstance(suite, dict):
+    if not isinstance(suite, dict) or not set(suite) <= _FAILURE_FIELDS | {"failure_count"}:
         return False
     if not _is_pos_int(suite.get("tests")):
         return False
@@ -179,8 +224,7 @@ def _valid_fault_row(fault):
     if not _valid_test_id_list(fault.get("failed_tests"), non_empty=True):
         return False
     return (
-        "failure_count" not in fault
-        and "combined_detected" not in fault
+        set(fault) <= _FAILURE_FIELDS | {"fault", "failures"}
         and fault["tests"] == len(fault["target_tests"])
         and _valid_failure_counts(fault, "failures")
         and _matches_targets(fault["failed_tests"], fault["target_tests"])
@@ -204,6 +248,8 @@ def _matches_fault_inventory(fault, spec):
 
 def _valid_execution_counts(control, faults, *, inventory=None, expectation=None):
     is_split = any(key in faults[0] for key in SPLIT_SUITES)
+    if is_split != ("failure_count" in control):
+        return False
     if any(any(key in fault for key in SPLIT_SUITES) != is_split for fault in faults):
         return False
     if is_split:
@@ -261,18 +307,21 @@ def _valid_mutation_payload(control, faults, expected, *, inventory=None, expect
 
 
 def mutation_result(output, expected, *, inventory=None, expectation=None):
+    invalid = {"passed": False, "reason": "Missing or invalid structured mutation results"}
+    if not isinstance(output, str):
+        return invalid
     try:
-        rows = [json.loads(line) for line in output.splitlines() if line.strip()]
-        if not rows or not isinstance(rows[0], dict) or "control" not in rows[0]:
-            return {"passed": False, "reason": "Missing or invalid structured mutation results"}
+        rows = [_decode_result(line) for line in output.splitlines() if line.strip()]
+        if not rows or not isinstance(rows[0], dict) or set(rows[0]) != {"control"}:
+            return invalid
         control = rows[0]["control"]
         faults = rows[1:]
         valid = _valid_mutation_payload(
             control, faults, expected, inventory=inventory, expectation=expectation
         )
-        return {"passed": bool(valid), "control": control, "faults": faults}
-    except (ValueError, KeyError, IndexError, TypeError):
-        return {"passed": False, "reason": "Missing or invalid structured mutation results"}
+        return {"passed": True, "control": control, "faults": faults} if valid else invalid
+    except (ValueError, RecursionError):
+        return invalid
 
 
 def _expected_checks(mode, contract: InventoryContract | None = None):
@@ -296,19 +345,18 @@ def _valid_report_check(entry, module, kind, contract: InventoryContract):
         return False
     if kind is None:
         inventory = contract.inventory[module]
-        return _valid_mutation_payload(
+        return set(entry) == _CHECK_FIELDS | {"control", "faults"} and _valid_mutation_payload(
             entry.get("control"),
             entry.get("faults"),
             len(inventory),
             inventory=inventory,
             expectation=contract.runner_expectations[module],
         )
-    if "faults" in entry or "control" in entry:
-        return False
     if kind == "consistency":
-        return entry.get("issues") == [] and "tests" not in entry
+        return set(entry) == _CHECK_FIELDS | {"issues"} and entry["issues"] == []
     return (
-        _is_pos_int(entry.get("tests"))
+        set(entry) == _CHECK_FIELDS | _EXECUTION_FIELDS | {"failures", "failed_cases"}
+        and _is_pos_int(entry.get("tests"))
         and all(
             type(entry.get(key)) is int and entry[key] == 0
             for key in ("failures", "errors", "skipped")
@@ -336,7 +384,10 @@ def _valid_checks(checks, mode, contract: InventoryContract | None):
 
 
 def current(report, source_digest, required_mode=None, *, root=None):
-    if not isinstance(report, dict):
+    if (
+        not isinstance(report, dict)
+        or not _REPORT_FIELDS <= set(report) <= _REPORT_FIELDS | _REPORT_METADATA
+    ):
         return False
     mode = report.get("mode")
     if mode not in ("quick", "full") or (required_mode is not None and mode != required_mode):
@@ -350,7 +401,7 @@ def current(report, source_digest, required_mode=None, *, root=None):
         and report["schema_version"] == REPORT_SCHEMA_VERSION
         and report.get("source_digest") == source_digest
         and report.get("status") == "passed"
-        and "source_changed" not in report
+        and _valid_report_metadata(report)
         and _valid_checks(report.get("checks"), mode, contract)
     )
 
@@ -381,7 +432,7 @@ def main():
         if path.parent != root / "tmp/quality":
             raise SystemExit("Select a local report under this checkout tmp/quality directory")
         try:
-            report = json.loads(safe.read(path))
+            report = _decode_result(safe.read(path))
         except (InstallError, OSError, ValueError, RecursionError):
             report = None
         valid = contract is not None and current(report, before, args.mode, root=root)
@@ -423,8 +474,10 @@ def main():
                 )
                 if kind:
                     try:
-                        result = json.loads(completed.stdout)
-                    except ValueError:
+                        result = _decode_result(completed.stdout)
+                        if not isinstance(result, dict):
+                            raise ValueError("Check result must be an object")
+                    except (ValueError, RecursionError):
                         result = {
                             "passed": False,
                             "reason": "Check did not produce structured results",

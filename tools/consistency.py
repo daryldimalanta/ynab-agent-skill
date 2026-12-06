@@ -349,7 +349,7 @@ def load_mutation_inventory(
                 "Mutation runner must map to a non-empty fault object: " + runner_mod
             )
         for fault_name in faults:
-            if not isinstance(fault_name, str) or not _FAULT_NAME_RE.match(fault_name):
+            if not isinstance(fault_name, str) or not _FAULT_NAME_RE.fullmatch(fault_name):
                 raise InventoryError("Invalid fault identifier in " + runner_mod)
 
         mode, selection_meta = _parse_runner_selection(verified_root, safe, runner_mod)
@@ -380,7 +380,11 @@ def load_mutation_inventory(
                     allowed = suite_spec["allowed_failures"]
                     if type(targets) is not list or targets != expected_mods:
                         raise InventoryError("Split suite targets mismatch runner in " + runner_mod)
-                    if type(allowed) is not list or len(allowed) != len(set(allowed)):
+                    if (
+                        type(allowed) is not list
+                        or not all(type(item) is str for item in allowed)
+                        or len(allowed) != len(set(allowed))
+                    ):
                         raise InventoryError("Invalid split allowed_failures list in " + runner_mod)
                     for method_id in allowed:
                         mod_name, _, _ = _validate_method_ref(
@@ -421,7 +425,12 @@ def load_mutation_inventory(
 
             fault_tests: dict[str, int] = {}
             for fault_name, spec in faults.items():
-                if type(spec) is not list or not spec or len(spec) != len(set(spec)):
+                if (
+                    type(spec) is not list
+                    or not spec
+                    or not all(type(item) is str for item in spec)
+                    or len(spec) != len(set(spec))
+                ):
                     raise InventoryError("Invalid fault target list in " + runner_mod)
                 for method_id in spec:
                     mod_name, cls_name, _ = _validate_method_ref(
