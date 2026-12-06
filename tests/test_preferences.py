@@ -260,6 +260,23 @@ class PreferenceValidationTests(unittest.TestCase):
         self.assertTrue(irrelevant_skipped["valid"], irrelevant_skipped["issues"])
 
     def test_revision_coherence_and_independent_source_versions(self) -> None:
+        # Preserve raw ID/revision mapping at the internal computation boundary.
+        internal_issues: list[dict[str, str]] = []
+        internal_revisions = preferences._check_revision_coherence(
+            [
+                preferences.SourceRecord("guide", "external", "required", "read", "12", "bundle"),
+                preferences.SourceRecord("rules", "external", "required", "read", "12", "bundle"),
+                preferences.SourceRecord("accounts", "external", "required", "read", "4", None),
+            ],
+            {"bundle": "12", "accounts": "4"},
+            internal_issues,
+        )
+        self.assertEqual(internal_issues, [])
+        self.assertEqual(
+            internal_revisions,
+            {"guide": "12", "rules": "12", "accounts": "4"},
+        )
+
         coherent = self._validate(
             _context(
                 mode="external",
@@ -274,8 +291,19 @@ class PreferenceValidationTests(unittest.TestCase):
         self.assertTrue(coherent["valid"], coherent["issues"])
         self.assertEqual(
             coherent["source_revisions"],
-            {"guide": "12", "rules": "12", "accounts": "4"},
+            {
+                "sources[0]": "matched",
+                "sources[1]": "matched",
+                "sources[2]": "matched",
+            },
         )
+        serialized_coherent = json.dumps(coherent)
+        dynamic_fields = json.dumps(
+            {k: v for k, v in coherent.items() if k != "enforcement_limits"}
+        )
+        for token in ("guide", "rules", "accounts", "bundle", "12", "4"):
+            self.assertNotIn(token, dynamic_fields)
+            self.assertNotIn(f'"{token}"', serialized_coherent)
 
         incoherent = self._validate(
             _context(
@@ -445,11 +473,27 @@ class PreferenceValidationTests(unittest.TestCase):
                 }
             ]
         )
+        # Preserve raw obligation ID resolution at the internal computation boundary.
+        raw_outcomes, raw_unresolved, raw_issues = preferences._check_maintenance_obligations(
+            pending_ctx
+        )
+        self.assertEqual(raw_issues, [])
+        self.assertEqual(raw_unresolved, ["map-card-1"])
+        self.assertEqual(
+            raw_outcomes,
+            [{"id": "map-card-1", "kind": "mapping_update", "status": "pending"}],
+        )
+
         pending_report = self._validate(pending_ctx, require_maintenance_resolved=False)
         self.assertTrue(pending_report["draft_ready"])
         self.assertFalse(pending_report["maintenance_complete"])
         self.assertTrue(pending_report["valid"])
-        self.assertEqual(pending_report["unresolved_obligations"], ["map-card-1"])
+        self.assertEqual(pending_report["unresolved_obligations"], ["obligations[0]"])
+        self.assertEqual(
+            pending_report["maintenance_outcomes"],
+            [{"id": "obligations[0]", "kind": "mapping_update", "status": "pending"}],
+        )
+        self.assertNotIn("map-card-1", json.dumps(pending_report))
 
         strict_pending = self._validate(pending_ctx, require_maintenance_resolved=True)
         self.assertFalse(strict_pending["valid"])
@@ -1330,3 +1374,197 @@ class PreferenceValidationTests(unittest.TestCase):
             now=self.NOW,
         )
         self.assertTrue(ok_unrelated["valid"], ok_unrelated["issues"])
+
+    def test_medium02_prevents_reflection_of_valid_looking_private_tokens(self) -> None:
+        # All canaries match SAFE_LABEL_RE / SAFE_REVISION_RE, simulating Drive IDs, card endings, opaque revisions
+        id_44 = "1Synth99AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRr"
+        assert len(id_44) == 44
+        grp_canary = "grp-priv-8842"
+        ending_label = "card-ending-4419"
+        opaque_rev_1 = "rev-tok-9f8e"
+        opaque_rev_2 = "rev-tok-4c2a"
+        obl_done_id = "obl-acct-9912"
+        obl_pend_id = "obl-card-7731"
+        all_canaries = (
+            id_44,
+            grp_canary,
+            ending_label,
+            opaque_rev_1,
+            opaque_rev_2,
+            obl_done_id,
+            obl_pend_id,
+        )
+
+        # 1) Successful context (valid=True) must NOT reflect any canary in report JSON or CLI stdout/stderr
+        ok_ctx = _context(
+            mode="external",
+            sources=[
+                _source(
+                    id_44,
+                    kind="external",
+                    revision=opaque_rev_1,
+                    revision_group=grp_canary,
+                ),
+                _source(
+                    ending_label,
+                    kind="external",
+                    revision=opaque_rev_2,
+                ),
+            ],
+            expected_revisions={grp_canary: opaque_rev_1, ending_label: opaque_rev_2},
+            obligations=[
+                {
+                    **_completed_obligation(
+                        obligation_id=obl_done_id,
+                        revision_before=opaque_rev_2,
+                        revision_after=opaque_rev_1,
+                    ),
+                    "revision_policy": "opaque",
+                },
+                {
+                    "id": obl_pend_id,
+                    "kind": "mapping_update",
+                    "status": "pending",
+                    "used_for_draft": True,
+                    "evidence_verified": True,
+                    "authorization": "none",
+                },
+            ],
+        )
+        ok_rep = self._validate(ok_ctx, require_maintenance_resolved=False)
+        self.assertTrue(ok_rep["valid"], ok_rep["issues"])
+        self.assertEqual(
+            ok_rep["source_revisions"],
+            {"sources[0]": "matched", "sources[1]": "matched"},
+        )
+        self.assertEqual(
+            ok_rep["maintenance_outcomes"],
+            [
+                {"id": "obligations[0]", "kind": "mapping_update", "status": "completed"},
+                {"id": "obligations[1]", "kind": "mapping_update", "status": "pending"},
+            ],
+        )
+        self.assertEqual(ok_rep["unresolved_obligations"], ["obligations[1]"])
+        ok_serialized = json.dumps(ok_rep)
+        for canary in all_canaries:
+            self.assertNotIn(canary, ok_serialized)
+
+        # 2) Failing context (incoherent group + mismatched expected + unresolved strict maintenance)
+        fail_ctx = _context(
+            mode="external",
+            sources=[
+                _source(id_44, kind="external", revision=opaque_rev_1, revision_group=grp_canary),
+                _source(
+                    ending_label, kind="external", revision=opaque_rev_2, revision_group=grp_canary
+                ),
+            ],
+            expected_revisions={grp_canary: opaque_rev_1},
+            obligations=[
+                {
+                    "id": obl_pend_id,
+                    "kind": "mapping_update",
+                    "status": "pending",
+                    "used_for_draft": True,
+                    "evidence_verified": True,
+                    "authorization": "none",
+                }
+            ],
+        )
+        fail_rep = self._validate(fail_ctx, require_maintenance_resolved=True)
+        self.assertFalse(fail_rep["valid"])
+        self.assertEqual(
+            fail_rep["source_revisions"],
+            {"sources[0]": "incoherent", "sources[1]": "incoherent"},
+        )
+        self.assertEqual(fail_rep["unresolved_obligations"], ["obligations[0]"])
+        fail_serialized = json.dumps(fail_rep)
+        for canary in all_canaries:
+            self.assertNotIn(canary, fail_serialized)
+
+        # 3) Coherent without expected_revisions + standalone recorded + mismatched expected
+        mixed_rev_rep = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source(
+                        id_44, kind="external", revision=opaque_rev_1, revision_group=grp_canary
+                    ),
+                    _source(
+                        "src-b", kind="external", revision=opaque_rev_1, revision_group=grp_canary
+                    ),
+                    _source(ending_label, kind="external", revision=opaque_rev_2),
+                    _source("src-mis", kind="external", revision="rev-old"),
+                ],
+                expected_revisions={"src-mis": "rev-new"},
+            )
+        )
+        self.assertFalse(mixed_rev_rep["valid"])
+        self.assertEqual(
+            mixed_rev_rep["source_revisions"],
+            {
+                "sources[0]": "coherent",
+                "sources[1]": "coherent",
+                "sources[2]": "recorded",
+                "sources[3]": "mismatched",
+            },
+        )
+        for canary in (
+            id_44,
+            grp_canary,
+            ending_label,
+            opaque_rev_1,
+            opaque_rev_2,
+            "rev-old",
+            "rev-new",
+        ):
+            self.assertNotIn(canary, json.dumps(mixed_rev_rep))
+
+        # 4) CLI stdout/stderr also never reflect any canary on success or failure
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            live_ok = dict(ok_ctx, checked_at=datetime.now(timezone.utc).isoformat())
+            ok_path = root / "ok.json"
+            ok_path.write_text(json.dumps(live_ok))
+            os.chmod(ok_path, 0o600)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(["preferences", "validate", "--context", str(ok_path)], store=store)
+            self.assertEqual(code, 0)
+            for canary in all_canaries:
+                self.assertNotIn(canary, out.getvalue())
+                self.assertNotIn(canary, err.getvalue())
+
+            live_fail = dict(fail_ctx, checked_at=datetime.now(timezone.utc).isoformat())
+            fail_path = root / "fail.json"
+            fail_path.write_text(json.dumps(live_fail))
+            os.chmod(fail_path, 0o600)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(
+                    [
+                        "preferences",
+                        "validate",
+                        "--context",
+                        str(fail_path),
+                        "--require-maintenance-resolved",
+                    ],
+                    store=store,
+                )
+            self.assertEqual(code, 1)
+            for canary in all_canaries:
+                self.assertNotIn(canary, out.getvalue())
+                self.assertNotIn(canary, err.getvalue())
+
+        # 5) Exceptions triggered by duplicate/malformed entries never reflect valid-looking canaries
+        dup_ctx = _context(
+            mode="external",
+            sources=[
+                _source(id_44, kind="external", revision=opaque_rev_1),
+                _source(id_44, kind="external", revision=opaque_rev_2),
+            ],
+        )
+        with self.assertRaises(preferences.PreferenceValidationError) as exc_ctx:
+            self._validate(dup_ctx)
+        for canary in all_canaries:
+            self.assertNotIn(canary, str(exc_ctx.exception))

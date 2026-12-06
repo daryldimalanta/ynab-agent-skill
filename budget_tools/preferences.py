@@ -1257,6 +1257,58 @@ def _check_required_source_coverage(
             )
 
 
+def _sanitize_public_views(
+    sources_meta: Sequence[SourceRecord],
+    raw_revisions: dict[str, str],
+    expected_revisions: dict[str, str],
+    raw_outcomes: Sequence[dict[str, str]],
+    raw_unresolved: Sequence[str],
+) -> tuple[dict[str, str], list[dict[str, str]], list[str]]:
+    groups: dict[str, set[str]] = {}
+    for row in sources_meta:
+        if row.revision_group is not None and row.revision is not None:
+            groups.setdefault(row.revision_group, set()).add(row.revision)
+
+    sanitized_revisions: dict[str, str] = {}
+    for index, row in enumerate(sources_meta):
+        if row.revision is None or row.id not in raw_revisions:
+            continue
+        alias = f"sources[{index}]"
+        group_name = row.revision_group
+        expected_checks: list[bool] = []
+        if group_name is not None and group_name in expected_revisions:
+            expected_checks.append(row.revision == expected_revisions[group_name])
+        if row.id in expected_revisions and row.id != group_name:
+            expected_checks.append(row.revision == expected_revisions[row.id])
+
+        if group_name is not None and len(groups.get(group_name, set())) > 1:
+            status = "incoherent"
+        elif expected_checks:
+            status = "matched" if all(expected_checks) else "mismatched"
+        elif group_name is not None:
+            status = "coherent"
+        else:
+            status = "recorded"
+        sanitized_revisions[alias] = status
+
+    unresolved_ids = set(raw_unresolved)
+    sanitized_outcomes: list[dict[str, str]] = []
+    sanitized_unresolved: list[str] = []
+    for index, outcome in enumerate(raw_outcomes):
+        alias = f"obligations[{index}]"
+        sanitized_outcomes.append(
+            {
+                "id": alias,
+                "kind": outcome["kind"],
+                "status": outcome["status"],
+            }
+        )
+        if outcome["id"] in unresolved_ids:
+            sanitized_unresolved.append(alias)
+
+    return sanitized_revisions, sanitized_outcomes, sanitized_unresolved
+
+
 def validate_preference_context(
     context: Any,
     *,
@@ -1333,17 +1385,24 @@ def validate_preference_context(
         )
         for k, v in raw_expected.items()
     }
-    source_revisions = _check_revision_coherence(sources_meta, expected_revisions, draft_issues)
+    raw_source_revisions = _check_revision_coherence(sources_meta, expected_revisions, draft_issues)
 
     _check_draft_alignment(data, draft=draft, issues=draft_issues)
 
-    outcomes, unresolved_obligations, maintenance_issues = _check_maintenance_obligations(data)
+    raw_outcomes, raw_unresolved, maintenance_issues = _check_maintenance_obligations(data)
+    source_revisions, outcomes, unresolved_obligations = _sanitize_public_views(
+        sources_meta,
+        raw_source_revisions,
+        expected_revisions,
+        raw_outcomes,
+        raw_unresolved,
+    )
 
     draft_ready = len(draft_issues) == 0
-    maintenance_complete = len(unresolved_obligations) == 0 and len(maintenance_issues) == 0
+    maintenance_complete = len(raw_unresolved) == 0 and len(maintenance_issues) == 0
     valid = (
         draft_ready
-        and (not require_maintenance_resolved or len(unresolved_obligations) == 0)
+        and (not require_maintenance_resolved or len(raw_unresolved) == 0)
         and len(maintenance_issues) == 0
     )
 

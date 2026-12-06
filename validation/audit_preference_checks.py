@@ -214,6 +214,17 @@ def main() -> None:
             lambda *a, **kw: [],
             SAFETY + "test_medium01_inherited_active_split_memos_checked_without_echoing_canary",
         ),
+        (
+            "restore_raw_report_reflection",
+            preferences,
+            "_sanitize_public_views",
+            lambda sources_meta, raw_revisions, expected_revisions, raw_outcomes, raw_unresolved: (
+                dict(raw_revisions),
+                list(raw_outcomes),
+                list(raw_unresolved),
+            ),
+            CONTRACT + "test_medium02_prevents_reflection_of_valid_looking_private_tokens",
+        ),
     ]
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))
