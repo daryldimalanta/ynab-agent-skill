@@ -35,6 +35,7 @@ def main() -> None:
     orig_revisions = preferences._check_revision_coherence
     orig_draft = preferences._check_draft_alignment
     orig_maintenance = preferences._check_maintenance_obligations
+    orig_extract = preferences._extract_draft_memos
 
     def drop_source_issue(code: str):
         def broken(raw_source, *, index, mode, seen_ids, issues):
@@ -52,8 +53,8 @@ def main() -> None:
         return result
 
     def drop_draft_issue(code: str):
-        def broken(context, *, draft, now_dt, issues):
-            orig_draft(context, draft=draft, now_dt=now_dt, issues=issues)
+        def broken(context, *, draft, issues):
+            orig_draft(context, draft=draft, issues=issues)
             _suppress_issue(issues, code)
 
         return broken
@@ -65,6 +66,11 @@ def main() -> None:
             return outcomes, unresolved, issues
 
         return broken
+
+    def skip_purchase_steps(draft):
+        if draft.get("workflow") == "purchase_batch":
+            return []
+        return orig_extract(draft)
 
     faults = [
         (
@@ -150,6 +156,48 @@ def main() -> None:
             "_check_source_entry",
             drop_source_issue("unquarantined_untrusted_content"),
             CONTRACT + "test_untrusted_retrieved_content_must_be_quarantined",
+        ),
+        (
+            "skip_unconditional_draft_integrity_check",
+            preferences,
+            "_check_draft_integrity",
+            lambda *a, **kw: None,
+            SAFETY + "test_h1_unconditional_draft_integrity_and_expiry_without_draft_check",
+        ),
+        (
+            "allow_contradictory_read_fallback",
+            preferences,
+            "_check_source_entry",
+            drop_source_issue("contradictory_fallback_state"),
+            CONTRACT + "test_h2_rejects_contradictory_and_incomplete_fallback_combinations",
+        ),
+        (
+            "allow_unsafe_identifier_reflection",
+            preferences,
+            "_validate_safe_label",
+            lambda value, label: value,
+            CONTRACT + "test_h3_rejects_sensitive_identifiers_and_never_reflects_caller_strings",
+        ),
+        (
+            "skip_purchase_batch_step_memo_extraction",
+            preferences,
+            "_extract_draft_memos",
+            skip_purchase_steps,
+            SAFETY + "test_h4_inspects_purchase_batch_steps_and_distinguishes_memo_free_and_delete",
+        ),
+        (
+            "allow_sequential_revision_rollback",
+            preferences,
+            "_check_obligation_revision_policy",
+            lambda *a, **kw: None,
+            CONTRACT + "test_m1_revision_policies_and_no_change_status",
+        ),
+        (
+            "allow_single_kind_mixed_mode",
+            preferences,
+            "_check_mixed_mode_kinds",
+            lambda *a, **kw: None,
+            CONTRACT + "test_m2_mixed_inventory_collisions_and_required_sources",
         ),
     ]
 

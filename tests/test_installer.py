@@ -228,3 +228,25 @@ class InstallerSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(self.module.InstallError, 'verification'):
                 self.module.install(self.root, self.home, 'codex')
         self.assertTrue((dest / 'custom.txt').exists())
+
+    def test_installed_drift_reports_allowlist_changes_and_excludes_private_or_unknown(self):
+        self.module.install(self.root, self.home, 'codex')
+        clean = self.module.installed_drift(self.root, self.home, 'codex')
+        self.assertFalse(clean['drifted'])
+        self.assertEqual(clean['modified'], [])
+        self.assertEqual(clean['missing'], [])
+
+        dest = self.home / self.module.HOSTS['codex'] / self.module.NAME
+        # Modify private local-preferences and add extra unknown file: must NOT trigger drift
+        (dest / self.module.PREFERENCE).write_bytes(b'modified private pref')
+        (dest / 'extra-untracked.txt').write_bytes(b'ignored')
+        still_clean = self.module.installed_drift(self.root, self.home, 'codex')
+        self.assertFalse(still_clean['drifted'])
+
+        # Modify an allowlisted public file and delete another: only relative names reported
+        (dest / 'SKILL.md').write_bytes(b'stale skill content')
+        (dest / 'references/preferences.md').unlink()
+        drifted = self.module.installed_drift(self.root, self.home, 'codex')
+        self.assertTrue(drifted['drifted'])
+        self.assertEqual(drifted['modified'], ['SKILL.md'])
+        self.assertEqual(drifted['missing'], ['references/preferences.md'])

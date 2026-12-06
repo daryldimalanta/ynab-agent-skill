@@ -541,3 +541,344 @@ class PreferenceValidationTests(unittest.TestCase):
             self.assertTrue(strict_parsed["draft_ready"])
             self.assertFalse(strict_parsed["maintenance_complete"])
             self.assertFalse(strict_parsed["valid"])
+
+    def test_h2_rejects_contradictory_and_incomplete_fallback_combinations(self) -> None:
+        for bad_status in ("read", "skipped_irrelevant"):
+            with self.subTest(status=bad_status):
+                src = _source(
+                    "src-fb",
+                    requirement="irrelevant" if bad_status == "skipped_irrelevant" else "required",
+                    status=bad_status,
+                    disclosed=True,
+                    fallback_used=True,
+                    fallback_authorized=True,
+                    fallback_basis="Valid basis should still fail for read/skipped",
+                )
+                report = self._validate(_context(task_kind="unrelated", sources=[src]))
+                self.assertFalse(report["draft_ready"])
+                self.assertTrue(
+                    any(i["code"] == "contradictory_fallback_state" for i in report["issues"]),
+                    report["issues"],
+                )
+
+        # Irrelevant requirement claiming fallback on absent status is contradictory
+        irr_absent = self._validate(
+            _context(
+                sources=[
+                    _source(
+                        "src-irr",
+                        requirement="irrelevant",
+                        status="absent",
+                        disclosed=True,
+                        fallback_used=True,
+                        fallback_authorized=True,
+                        fallback_basis="Should not fallback on irrelevant source",
+                    )
+                ]
+            )
+        )
+        self.assertFalse(irr_absent["draft_ready"])
+
+        # Missing each safeguard individually on unreadable required source
+        for missing_field, kwargs in (
+            (
+                "disclosed",
+                {"disclosed": False, "fallback_authorized": True, "fallback_basis": "Approved"},
+            ),
+            (
+                "authorized",
+                {"disclosed": True, "fallback_authorized": False, "fallback_basis": "Approved"},
+            ),
+            ("basis", {"disclosed": True, "fallback_authorized": True, "fallback_basis": "   "}),
+        ):
+            with self.subTest(missing=missing_field):
+                report = self._validate(
+                    _context(
+                        sources=[
+                            _source(
+                                "req-bad",
+                                requirement="required",
+                                status="unreadable",
+                                fallback_used=True,
+                                **kwargs,
+                            )
+                        ]
+                    )
+                )
+                self.assertFalse(report["draft_ready"])
+                self.assertTrue(any(i["code"] == "unauthorized_fallback" for i in report["issues"]))
+
+        # Authorized fallback must not conceal an unrelated failed check
+        concealed = self._validate(
+            _context(
+                mode="mixed",
+                sources=[
+                    _source(
+                        "ext-fb",
+                        kind="external",
+                        requirement="required",
+                        status="absent",
+                        disclosed=True,
+                        fallback_used=True,
+                        fallback_authorized=True,
+                        fallback_basis="User approved local baseline",
+                    ),
+                    _source("loc-bad", kind="local", requirement="required", status="malformed"),
+                ],
+            )
+        )
+        self.assertFalse(concealed["draft_ready"])
+
+    def test_h3_rejects_sensitive_identifiers_and_never_reflects_caller_strings(self) -> None:
+        canaries = [
+            "https://example.invalid/doc/secret-id",
+            "/private/secret/local/path.md",
+            "canary@example.invalid",
+            "secret.example.com",
+            "X" * 80,
+            "bad\nid\x00ctrl",
+            "CANARY_UNEXPECTED_KEY_NAME",
+        ]
+        for bad_id in canaries[:6]:
+            with self.subTest(bad_id=repr(bad_id)):
+                ctx = _context(sources=[_source(bad_id)])
+                with self.assertRaises(preferences.PreferenceValidationError) as raised:
+                    self._validate(ctx)
+                self.assertNotIn(bad_id, str(raised.exception))
+
+        # Unexpected key name must not echo
+        bad_key_ctx = _context()
+        bad_key_ctx[canaries[6]] = "val"
+        with self.assertRaises(preferences.PreferenceValidationError) as key_exc:
+            self._validate(bad_key_ctx)
+        self.assertNotIn(canaries[6], str(key_exc.exception))
+
+        # Valid opaque-looking short label passes without reflecting sensitive values
+        ok_report = self._validate(
+            _context(
+                sources=[_source("pref_main-1", revision="10.2")],
+                draft_check={
+                    "fields_compared": ["memo"],
+                    "mismatches": [],
+                    "proposed_memos": ["Synthetic note"],
+                    "prohibited_memo_values": ["SECRET_999"],
+                },
+            )
+        )
+        self.assertTrue(ok_report["valid"])
+        self.assertNotIn("SECRET_999", json.dumps(ok_report))
+
+    def test_m1_revision_policies_and_no_change_status(self) -> None:
+        # Omitted revisions fail under default sequential policy
+        omitted = _completed_obligation()
+        omitted.pop("revision_before")
+        omitted.pop("revision_after")
+        omitted_rep = self._validate(_context(obligations=[omitted]))
+        self.assertFalse(omitted_rep["maintenance_complete"])
+        self.assertFalse(omitted_rep["valid"])
+
+        # Numeric rollback 5 -> 4 fails sequential policy
+        rollback = self._validate(
+            _context(obligations=[_completed_obligation(revision_before="5", revision_after="4")])
+        )
+        self.assertFalse(rollback["maintenance_complete"])
+
+        # Non-numeric under sequential fails
+        non_num = self._validate(
+            _context(
+                obligations=[_completed_obligation(revision_before="rev-a", revision_after="rev-b")]
+            )
+        )
+        self.assertFalse(non_num["maintenance_complete"])
+
+        # Opaque policy accepts distinct non-empty tokens, rejects equal
+        opaque_ok_obl = _completed_obligation(revision_before="etag-a", revision_after="etag-b")
+        opaque_ok_obl["revision_policy"] = "opaque"
+        self.assertTrue(
+            self._validate(_context(obligations=[opaque_ok_obl]))["maintenance_complete"]
+        )
+
+        opaque_same_obl = _completed_obligation(revision_before="etag-a", revision_after="etag-a")
+        opaque_same_obl["revision_policy"] = "opaque"
+        self.assertFalse(
+            self._validate(_context(obligations=[opaque_same_obl]))["maintenance_complete"]
+        )
+
+        # Explicit unversioned policy passes with omitted revisions, rejects supplied revisions
+        unver_ok = _completed_obligation()
+        unver_ok.pop("revision_before")
+        unver_ok.pop("revision_after")
+        unver_ok["revision_policy"] = "unversioned"
+        self.assertTrue(self._validate(_context(obligations=[unver_ok]))["maintenance_complete"])
+
+        unver_with_rev = _completed_obligation()
+        unver_with_rev["revision_policy"] = "unversioned"
+        self.assertFalse(
+            self._validate(_context(obligations=[unver_with_rev]))["maintenance_complete"]
+        )
+
+        # no_change status resolves obligation without write_attempted, rejects write_attempted=True
+        no_change_ok = {
+            "id": "obl-nc",
+            "kind": "mapping_update",
+            "status": "no_change",
+            "used_for_draft": True,
+            "evidence_verified": True,
+            "authorization": "standing_authorized",
+            "duplicate_checked": True,
+            "conflict_found": False,
+            "unrelated_data_preserved": True,
+            "concurrency_revision_checked": True,
+            "write_attempted": False,
+            "readback_verified": False,
+        }
+        nc_rep = self._validate(
+            _context(obligations=[no_change_ok]), require_maintenance_resolved=True
+        )
+        self.assertTrue(nc_rep["maintenance_complete"], nc_rep["issues"])
+        self.assertTrue(nc_rep["valid"])
+
+        no_change_bad = dict(no_change_ok, write_attempted=True)
+        self.assertFalse(
+            self._validate(_context(obligations=[no_change_bad]))["maintenance_complete"]
+        )
+
+    def test_m2_mixed_inventory_collisions_and_required_sources(self) -> None:
+        # Mixed mode requires both local and external sources
+        mixed_local_only = self._validate(
+            _context(mode="mixed", sources=[_source("loc-1", kind="local")])
+        )
+        self.assertFalse(mixed_local_only["draft_ready"])
+
+        mixed_ext_only = self._validate(
+            _context(mode="mixed", sources=[_source("ext-1", kind="external")])
+        )
+        self.assertFalse(mixed_ext_only["draft_ready"])
+
+        # Optional/irrelevant entries do not force reads in mixed mode
+        mixed_with_irr = self._validate(
+            _context(
+                mode="mixed",
+                sources=[
+                    _source("loc-1", kind="local", revision="1"),
+                    _source("ext-1", kind="external", revision="10"),
+                    _source(
+                        "ext-opt",
+                        kind="external",
+                        requirement="irrelevant",
+                        status="skipped_irrelevant",
+                        content_read=False,
+                        target_matched=False,
+                    ),
+                ],
+            )
+        )
+        self.assertTrue(mixed_with_irr["valid"], mixed_with_irr["issues"])
+
+        # Collision between source.id and revision_group rejected
+        collision = self._validate(
+            _context(
+                mode="external",
+                sources=[
+                    _source("bundle", kind="external", revision="12"),
+                    _source("rules", kind="external", revision="12", revision_group="bundle"),
+                ],
+            )
+        )
+        self.assertFalse(collision["draft_ready"])
+        self.assertTrue(any(i["code"] == "ambiguous_revision_target" for i in collision["issues"]))
+
+        # Trusted configured required_sources inventory check
+        missing_cfg = preferences.validate_preference_context(
+            _context(sources=[_source("loc-1", kind="local")]),
+            required_sources=["loc-1", "loc-missing"],
+            now=self.NOW,
+        )
+        self.assertFalse(missing_cfg["draft_ready"])
+        self.assertTrue(
+            any(i["code"] == "missing_configured_source" for i in missing_cfg["issues"])
+        )
+
+        # Irrelevant configured source skipped for unrelated task is acceptable; required/missing is caught
+        ok_cfg = preferences.validate_preference_context(
+            _context(sources=[_source("loc-1", kind="local")]),
+            required_sources=["loc-1"],
+            now=self.NOW,
+        )
+        self.assertTrue(ok_cfg["valid"], ok_cfg["issues"])
+
+    def test_m3_strict_types_bounds_and_extreme_dates(self) -> None:
+        for bad_ver in (True, 1.0, "1"):
+            with self.subTest(schema_version=bad_ver):
+                ctx = _context()
+                ctx["schema_version"] = bad_ver
+                with self.assertRaises(preferences.PreferenceValidationError):
+                    self._validate(ctx)
+
+        for bad_age in (0, -5, True, 10**20):
+            with self.subTest(max_age=bad_age):
+                with self.assertRaises(preferences.PreferenceValidationError):
+                    self._validate(_context(max_age_seconds=bad_age))
+
+        # Naive timestamp rejected
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(_context(checked_at="2026-12-05T10:00:00"))
+
+        # Extreme overflow dates caught narrowly as PreferenceValidationError (no raw OverflowError)
+        for extreme_ts in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(extreme_ts=extreme_ts):
+                with self.assertRaises(preferences.PreferenceValidationError):
+                    self._validate(_context(checked_at=extreme_ts))
+
+        # Extreme in-range timestamp flagged stale cleanly
+        old_rep = self._validate(_context(checked_at="1970-01-01T00:00:00+00:00"))
+        self.assertFalse(old_rep["draft_ready"])
+        self.assertTrue(any(i["code"] == "stale_preference_context" for i in old_rep["issues"]))
+
+        # CLI handles extreme date cleanly with exit 1 and no traceback
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            bad_ts_path = root / "extreme.json"
+            bad_ts_path.write_text(json.dumps(_context(checked_at="0001-01-01T00:00:00+01:00")))
+            os.chmod(bad_ts_path, 0o600)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = cli.main(
+                    ["preferences", "validate", "--context", str(bad_ts_path)], store=store
+                )
+            self.assertEqual(code, 1)
+            self.assertNotIn("Traceback", err.getvalue())
+
+        # Malformed nested draft_check.mismatches entry rejected
+        bad_mismatch = _context(draft_check={"fields_compared": ["memo"], "mismatches": [123]})
+        with self.assertRaises(preferences.PreferenceValidationError):
+            self._validate(bad_mismatch)
+
+    def test_l1_absent_optional_allowed_without_disclosure_unreadable_still_disclosed(self) -> None:
+        opt_absent_undisclosed = self._validate(
+            _context(
+                sources=[
+                    _source("req", requirement="required"),
+                    _source("opt", requirement="optional", status="absent", disclosed=False),
+                ]
+            )
+        )
+        self.assertTrue(opt_absent_undisclosed["valid"], opt_absent_undisclosed["issues"])
+
+        for bad_status in ("unreadable", "malformed"):
+            with self.subTest(status=bad_status):
+                rep = self._validate(
+                    _context(
+                        sources=[
+                            _source("req", requirement="required"),
+                            _source(
+                                "opt", requirement="optional", status=bad_status, disclosed=False
+                            ),
+                        ]
+                    )
+                )
+                self.assertFalse(rep["draft_ready"])
+                self.assertTrue(
+                    any(i["code"] == "undisclosed_optional_failure" for i in rep["issues"])
+                )

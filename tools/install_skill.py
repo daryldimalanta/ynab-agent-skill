@@ -86,6 +86,34 @@ def _verify(directory, expected, safe):
             raise InstallError('Installed file verification failed')
 
 
+def installed_drift(root, home, host):
+    """Compare only allowlisted public skill files on one host against canonical bytes.
+
+    Private local-preferences.md, backups, and unrelated extra files are strictly excluded.
+    """
+    if host not in HOSTS:
+        raise InstallError('Unsupported host target')
+    safe = LocalPaths()
+    root = safe.check(root)
+    home = safe.check(home)
+    source = root / 'skills' / NAME
+    dest = safe.check(home / HOSTS[host] / NAME)
+    modified, missing = [], []
+    for name in SKILL_FILES:
+        canonical = safe.read(source / name)
+        target = safe.check(dest / name)
+        if not target.exists():
+            missing.append(name)
+        elif safe.read(target) != canonical:
+            modified.append(name)
+    return {
+        'host': host,
+        'drifted': bool(modified or missing),
+        'modified': modified,
+        'missing': missing,
+    }
+
+
 def install(root, home, target, dry_run=False):
     safe = LocalPaths()
     root = safe.check(root)

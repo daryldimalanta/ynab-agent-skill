@@ -19,7 +19,7 @@ MUTATIONS = (
     ('validation.audit_transaction_read_checks', 10), ('validation.audit_budget_planning_checks', 7),
     ('validation.audit_purchase_checks', 8), ('validation.audit_single_category_checks', 5),
     ('validation.audit_scheduled_checks', 18), ('validation.audit_category_creation_checks', 12),
-    ('validation.audit_preference_checks', 12),
+    ('validation.audit_preference_checks', 18),
 )
 
 

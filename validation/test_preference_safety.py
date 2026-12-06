@@ -14,8 +14,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from budget_tools import cli
-from budget_tools.state import StateStore
+from budget_tools import cli, preferences
+from budget_tools.state import StateError, StateStore
 
 
 def _draft(
@@ -270,7 +270,7 @@ class PreferenceSafetyTests(unittest.TestCase):
             ctx_path.write_text(json.dumps(_valid_context(phase="pre_apply", checked_at=now)))
             os.chmod(ctx_path, 0o600)
             err_exp = io.StringIO()
-            with redirect_stderr(err_exp):
+            with redirect_stdout(io.StringIO()), redirect_stderr(err_exp):
                 exp_code = cli.main(
                     [
                         "preferences",
@@ -359,3 +359,267 @@ class PreferenceSafetyTests(unittest.TestCase):
             combined = out.getvalue() + err.getvalue()
             for canary in canaries:
                 self.assertNotIn(canary, combined)
+
+    def test_h1_unconditional_draft_integrity_and_expiry_without_draft_check(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            now = datetime.now(timezone.utc)
+
+            # Expired sealed draft with mode=none, task_kind=review, phase=pre_apply, NO draft_check
+            expired = _draft(
+                store,
+                draft_id="00000000-0000-4000-8000-000000000021",
+                created_at=now - timedelta(hours=24, seconds=1),
+            )
+            ctx_no_check = {
+                "schema_version": 1,
+                "mode": "none",
+                "task_kind": "review",
+                "phase": "pre_apply",
+                "checked_at": now.isoformat(),
+                "sources": [],
+                "obligations": [],
+            }
+            ctx_path = root / "no-check.json"
+            ctx_path.write_text(json.dumps(ctx_no_check))
+            os.chmod(ctx_path, 0o600)
+
+            err_exp = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err_exp):
+                exp_code = cli.main(
+                    [
+                        "preferences",
+                        "validate",
+                        "--context",
+                        str(ctx_path),
+                        "--draft-id",
+                        expired["id"],
+                    ],
+                    store=store,
+                )
+            self.assertEqual(exp_code, 1)
+
+            # Future-dated draft (>5m) rejected
+            future_draft = _draft(
+                store,
+                draft_id="00000000-0000-4000-8000-000000000022",
+                created_at=now + timedelta(minutes=6),
+            )
+            err_fut = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err_fut):
+                fut_code = cli.main(
+                    [
+                        "preferences",
+                        "validate",
+                        "--context",
+                        str(ctx_path),
+                        "--draft-id",
+                        future_draft["id"],
+                    ],
+                    store=store,
+                )
+            self.assertEqual(fut_code, 1)
+
+            # Exact 24h boundary passes in mode=none pre_apply without draft_check (also null/empty/unrelated)
+            boundary_ok = _draft(
+                store,
+                draft_id="00000000-0000-4000-8000-000000000023",
+                created_at=now - timedelta(hours=23, minutes=59),
+            )
+            for label, variant in (
+                ("omitted", ctx_no_check),
+                ("null", dict(ctx_no_check, draft_check=None)),
+                ("empty_unrelated", dict(ctx_no_check, task_kind="unrelated", draft_check={})),
+            ):
+                with self.subTest(variant=label):
+                    rep = preferences.validate_preference_context(
+                        variant, draft=boundary_ok, now=now
+                    )
+                    self.assertTrue(rep["valid"], rep["issues"])
+
+            # Exact 5m future skew boundary passes; 5m+1s fails
+            skew_ok = _draft(
+                store,
+                draft_id="00000000-0000-4000-8000-000000000024",
+                created_at=now + timedelta(minutes=5),
+            )
+            skew_ctx = dict(ctx_no_check, checked_at=(now + timedelta(minutes=5)).isoformat())
+            self.assertTrue(
+                preferences.validate_preference_context(skew_ctx, draft=skew_ok, now=now)["valid"]
+            )
+            skew_bad = _draft(
+                store,
+                draft_id="00000000-0000-4000-8000-000000000025",
+                created_at=now + timedelta(minutes=5, seconds=1),
+            )
+            with self.assertRaises(preferences.CliError):
+                preferences.validate_preference_context(skew_ctx, draft=skew_bad, now=now)
+
+            # Missing draft ID fails integrity check
+            missing_id = json.loads(store.draft_path(boundary_ok["id"]).read_text())
+            missing_id["id"] = ""
+            with self.assertRaises(StateError):
+                preferences.validate_preference_context(ctx_no_check, draft=missing_id, now=now)
+
+            # Direct library call with tampered seal and omitted draft_check fails
+            tampered = json.loads(store.draft_path(boundary_ok["id"]).read_text())
+            tampered["payload"]["memo"] = "Altered directly"
+
+            with self.assertRaises(StateError):
+                preferences.validate_preference_context(ctx_no_check, draft=tampered, now=now)
+
+            # pre_apply without draft fails
+            no_draft_rep = preferences.validate_preference_context(
+                ctx_no_check, draft=None, now=now
+            )
+            self.assertFalse(no_draft_rep["draft_ready"])
+            self.assertTrue(
+                any(i["code"] == "missing_pre_apply_draft" for i in no_draft_rep["issues"])
+            )
+
+    def test_h4_inspects_purchase_batch_steps_and_distinguishes_memo_free_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            now = datetime.now(timezone.utc)
+            secret = "4419"
+
+            def _save_purchase(draft_id: str, steps: list[dict[str, object]]) -> dict[str, object]:
+                rec = {
+                    "id": draft_id,
+                    "operation": "purchase_reconcile",
+                    "workflow": "purchase_batch",
+                    "created_at": now.isoformat(),
+                    "plan_id": "plan-1",
+                    "payload": {"steps": steps},
+                    "proposal": {"model": {"id": "p-1"}},
+                    "before_fingerprint": "fp-p",
+                    "before_invariants": {},
+                    "before_summary": {},
+                    "before_detail": {},
+                    "changes": {},
+                    "summary": {"purchase_id": "p-1"},
+                    "status": "pending",
+                    "stage": "drafted",
+                }
+                store.save_draft(rec)
+                return rec
+
+            # Secret in later child parent memo
+            batch_parent = _save_purchase(
+                "00000000-0000-4000-8000-000000000031",
+                [
+                    {
+                        "id": "s1",
+                        "operation": "update",
+                        "role": "actual",
+                        "payload": {"memo": "Clean actual"},
+                    },
+                    {
+                        "id": "s2",
+                        "operation": "create",
+                        "role": "pending",
+                        "payload": {"memo": f"Remainder {secret}"},
+                    },
+                ],
+            )
+            before_bytes = store.draft_path(batch_parent["id"]).read_bytes()
+            ctx = _valid_context(phase="pre_apply", checked_at=now, prohibited_memo_values=[secret])
+            rep_parent = preferences.validate_preference_context(ctx, draft=batch_parent, now=now)
+            self.assertFalse(rep_parent["draft_ready"])
+            self.assertTrue(any(i["code"] == "prohibited_memo_value" for i in rep_parent["issues"]))
+            self.assertEqual(store.draft_path(batch_parent["id"]).read_bytes(), before_bytes)
+
+            # Secret only in later child split memo
+            batch_split = _save_purchase(
+                "00000000-0000-4000-8000-000000000032",
+                [
+                    {
+                        "id": "s1",
+                        "operation": "create",
+                        "role": "pending",
+                        "payload": {
+                            "memo": "Clean",
+                            "subtransactions": [{"memo": f"Split {secret}"}],
+                        },
+                    },
+                ],
+            )
+            rep_split = preferences.validate_preference_context(ctx, draft=batch_split, now=now)
+            self.assertFalse(rep_split["draft_ready"])
+
+            # Delete-only before-image containing secret must NOT be treated as proposed write
+            batch_clean_retire = _save_purchase(
+                "00000000-0000-4000-8000-000000000033",
+                [
+                    {
+                        "id": "s1",
+                        "operation": "create",
+                        "role": "pending",
+                        "payload": {"memo": "Clean remainder"},
+                    },
+                    {
+                        "id": "s2",
+                        "operation": "delete",
+                        "role": "retire",
+                        "payload": {},
+                        "delete_proposal": {"original_transaction": {"memo": f"Old {secret}"}},
+                    },
+                ],
+            )
+            rep_clean = preferences.validate_preference_context(
+                ctx, draft=batch_clean_retire, now=now
+            )
+            self.assertTrue(rep_clean["valid"], rep_clean["issues"])
+
+            # Legitimate memo-free draft (budget_assign) passes cleanly
+            budget_draft = {
+                "id": "00000000-0000-4000-8000-000000000034",
+                "operation": "budget_assign",
+                "workflow": "budget_planning",
+                "created_at": now.isoformat(),
+                "plan_id": "plan-1",
+                "payload": {"month": "2001-02", "category_id": "cat-1", "budgeted": 1000},
+                "proposal": {},
+                "before_fingerprint": "fp-b",
+                "before_invariants": {},
+                "before_summary": {},
+                "before_detail": {},
+                "changes": {},
+                "summary": {},
+                "status": "pending",
+                "stage": "drafted",
+            }
+            store.save_draft(budget_draft)
+            rep_budget = preferences.validate_preference_context(ctx, draft=budget_draft, now=now)
+            self.assertTrue(rep_budget["valid"], rep_budget["issues"])
+
+            # Generic update without memo inherits before_detail memo
+            inherited_draft = {
+                "id": "00000000-0000-4000-8000-000000000035",
+                "operation": "update",
+                "workflow": "transactions",
+                "created_at": now.isoformat(),
+                "plan_id": "plan-1",
+                "transaction_id": "tx-9",
+                "payload": {"category_id": "cat-2"},
+                "proposal": None,
+                "before_fingerprint": "fp-i",
+                "before_invariants": {},
+                "before_summary": {"memo": f"Existing {secret}"},
+                "before_detail": {"memo": f"Existing {secret}"},
+                "changes": {"category": "Example"},
+                "summary": {},
+                "status": "pending",
+                "stage": "drafted",
+            }
+            store.save_draft(inherited_draft)
+            rep_inherited = preferences.validate_preference_context(
+                ctx, draft=inherited_draft, now=now
+            )
+            self.assertFalse(rep_inherited["draft_ready"])
+
+            # Malformed purchase_batch steps fails cleanly
+            malformed_batch = _save_purchase("00000000-0000-4000-8000-000000000036", [])
+            with self.assertRaises(preferences.PreferenceValidationError):
+                preferences.validate_preference_context(ctx, draft=malformed_batch, now=now)

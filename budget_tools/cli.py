@@ -383,6 +383,7 @@ def cmd_preferences(args: argparse.Namespace, store: StateStore) -> int:
         context,
         draft=draft,
         require_maintenance_resolved=args.require_maintenance_resolved,
+        required_sources=args.required_source,
     )
     utils._json_output(report)
     return 0 if report["valid"] else 1
@@ -653,6 +654,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail if any preference maintenance obligation remains unresolved",
     )
+    prefs_validate.add_argument(
+        "--required-source",
+        action="append",
+        help="Configured safe preference source ID that must be covered by the context (repeatable)",
+    )
     return parser
 
 
@@ -691,7 +697,7 @@ def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) 
             parser.error("Unknown command")
     except (
         ApiError, CliError, KeychainError, ReceiptProposalError,
-        StateError, ValueError, KeyError,
+        StateError, ValueError, KeyError, OverflowError,
     ) as exc:
         print(f"ynab-agent-skill: {exc}", file=sys.stderr)
         return 1
