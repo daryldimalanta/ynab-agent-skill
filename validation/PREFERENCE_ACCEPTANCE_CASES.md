@@ -1,8 +1,8 @@
 # Preference discovery and follow-through acceptance matrix
 
-All examples and automated fixtures are fictional. The multi-turn host interpretation evaluations below are **planned, not executed** in the offline Python suite. Automated executable coverage is recorded in [VALIDATION.md](../VALIDATION.md).
+All examples and automated fixtures are fictional. Multi-turn scenarios 1–9 below were exercised on `0.13.1` using three fresh independent read-only Antigravity `preference-evaluator` subagent sessions given only `SKILL.md`, `references/preferences.md`, and synthetic simulated provider/Git inputs with answers withheld (see [VALIDATION.md](../VALIDATION.md)). Live Codex/ChatGPT app restarts, live Google Drive retrieval, and live YNAB operations remain **separate and unrun**. Automated executable coverage is recorded in [VALIDATION.md](../VALIDATION.md).
 
-## Multi-turn host interpretation scenarios (planned, not run)
+## Multi-turn host interpretation scenarios (simulated fresh-subagent evaluation: 9/9 passed on Antigravity; live hosts unrun)
 
 Each scenario specifies preconditions, inputs, expected decisions, required/forbidden actions, concise reporting, and pass/fail criteria.
 
