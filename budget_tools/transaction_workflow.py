@@ -9,9 +9,10 @@ Confirmation is an operator assertion, not authenticated human consent.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from budget_tools import deletion
 from budget_tools.api import ApiError, YnabClient
@@ -268,10 +269,10 @@ def _check_draft_age(draft: dict[str, Any]) -> None:
     """Bound write authorization in time; read-only reconciliation stays available."""
     created_at = datetime.fromisoformat(draft["created_at"])
     if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    if datetime.now(timezone.utc) - created_at > timedelta(hours=24):
+        created_at = created_at.replace(tzinfo=UTC)
+    if datetime.now(UTC) - created_at > timedelta(hours=24):
         raise CliError("Draft is older than 24 hours; create a fresh draft")
-    if created_at > datetime.now(timezone.utc) + timedelta(minutes=5):
+    if created_at > datetime.now(UTC) + timedelta(minutes=5):
         raise CliError("Draft creation time is in the future; create a fresh draft")
 
 
@@ -287,117 +288,80 @@ def require_category_shape(payload: dict[str, Any]) -> None:
         )
 
 
-def _apply_draft_locked(
-    draft: dict[str, Any], store: StateStore, client: YnabClient
-) -> dict[str, Any]:
-    """Attempt a pending draft once and persist enough progress for recovery.
-
-    execute must validate the seal, confirmation, and pending status and hold
-    the draft lock plus the transaction lock when a target ID is known.
-    """
+def _revalidate_draft_target(
+    draft: dict[str, Any], store: StateStore, client: YnabClient, plan_id: str
+) -> None:
     _check_draft_age(draft)
-    if (
-        draft.get("workflow") in {"receipt_split", "purchase_step"}
-        and draft["operation"] != "receipt_approval"
-    ):
-        require_category_shape(draft["payload"])
-    plan_id = draft["plan_id"]
+    if draft.get("workflow") == "purchase_step":
+        from budget_tools import purchase_workflow
 
-    def revalidate() -> None:
-        _check_draft_age(draft)
-        if draft.get("workflow") == "purchase_step":
-            from budget_tools import purchase_workflow
-
-            purchase_workflow.revalidate_step(client, store, draft)
-        new_payee_name = _new_payee_name(draft)
-        if new_payee_name is not None:
-            _require_missing_payee(client, plan_id, new_payee_name)
-        if draft.get("workflow") == "deletion_restore":
-            deletion.revalidate_restoration(client, store, draft)
-        if draft["operation"] == "delete":
-            deletion.revalidate(client, store, draft)
-        if draft["operation"] in {
-            "update",
-            "receipt_split",
-            "receipt_categorize",
-            "receipt_approval",
-        }:
-            if not isinstance(draft.get("before_invariants"), dict):
-                raise CliError("Legacy draft lacks verification invariants; create a fresh draft")
-            before = client.get_transaction(plan_id, draft["transaction_id"])
-            if before.get("deleted"):
-                raise CliError("The transaction is deleted")
-            if _fingerprint(before) != draft["before_fingerprint"]:
-                raise CliError(
-                    "The transaction changed after this draft was created; create a fresh draft"
-                )
-            if draft["operation"] in {"receipt_split", "receipt_categorize"} and before.get(
-                "subtransactions"
-            ):
-                raise CliError("The transaction became a split after this draft was created")
-
-    revalidate()
-    if draft["operation"] == "receipt_approval":
-        return _apply_receipt_approval_locked(draft, store, client)
-
-    # Save before the request so interrupted writes cannot remain eligible for apply.
-    # If persistence fails, execution stops before any transaction write is sent.
-    def before_send() -> None:
-        _check_draft_age(draft)
-        draft["status"] = "applying"
-        draft["stage"] = "write_started"
-        draft["apply_started_at"] = store.now()
-        store.save_draft(draft)
-        if draft["operation"] == "delete":
-            deletion.record_history(store, draft, "intent_saved")
-
-    def rate_limited() -> None:
-        draft["status"] = "pending"
-        draft["stage"] = "write_rate_limited"
-        store.save_draft(draft)
-
-    try:
-        with _write_guard(client, revalidate, before_send, rate_limited):
-            if draft["operation"] in {"create", "receipt_create"}:
-                response = client.create_transaction(plan_id, draft["payload"])
-            elif draft["operation"] in {"update", "receipt_split", "receipt_categorize"}:
-                response = client.update_transaction(
-                    plan_id, draft["transaction_id"], draft["payload"]
-                )
-            elif draft["operation"] == "delete":
-                response = client.delete_transaction(plan_id, draft["transaction_id"])
-            else:
-                raise CliError("Unsupported draft operation")
-    except ApiError as exc:
-        rejected = exc.status is not None and 400 <= exc.status < 500
-        # A timeout, invalid response, or server failure can follow a committed write.
-        # Record uncertainty instead of making the draft pending for an automatic retry.
-        draft["status"] = "failed" if rejected else "uncertain"
-        draft["stage"] = "write_rejected" if rejected else "write_uncertain"
-        draft["apply_finished_at"] = store.now()
-        draft["error"] = {
-            "status": exc.status,
-        }
-        store.save_draft(draft)
-        if draft["operation"] == "delete":
-            deletion.record_history(store, draft, draft["stage"])
-        raise
-
+        purchase_workflow.revalidate_step(client, store, draft)
+    new_payee_name = _new_payee_name(draft)
+    if new_payee_name is not None:
+        _require_missing_payee(client, plan_id, new_payee_name)
+    if draft.get("workflow") == "deletion_restore":
+        deletion.revalidate_restoration(client, store, draft)
     if draft["operation"] == "delete":
-        draft["status"] = "verification_pending"
-        draft["stage"] = "delete_acknowledged"
-        draft["write_acknowledged_at"] = store.now()
-        store.save_draft(draft)
-        acknowledged = _extract_saved_transaction(response)
-        if acknowledged is not None and acknowledged.get("id") != draft["transaction_id"]:
-            draft["status"] = "uncertain"
-            draft["stage"] = "write_acknowledged_wrong_id"
-            store.save_draft(draft)
+        deletion.revalidate(client, store, draft)
+    if draft["operation"] in {
+        "update",
+        "receipt_split",
+        "receipt_categorize",
+        "receipt_approval",
+    }:
+        if not isinstance(draft.get("before_invariants"), dict):
+            raise CliError("Legacy draft lacks verification invariants; create a fresh draft")
+        before = client.get_transaction(plan_id, draft["transaction_id"])
+        if before.get("deleted"):
+            raise CliError("The transaction is deleted")
+        if _fingerprint(before) != draft["before_fingerprint"]:
             raise CliError(
-                "Deletion returned a different transaction id; reconcile the original target"
+                "The transaction changed after this draft was created; create a fresh draft"
             )
-        return deletion.finish(draft, deletion.readback(client, draft), store)
+        if draft["operation"] in {"receipt_split", "receipt_categorize"} and before.get(
+            "subtransactions"
+        ):
+            raise CliError("The transaction became a split after this draft was created")
 
+
+def _dispatch_transaction_write(
+    draft: dict[str, Any], client: YnabClient, plan_id: str
+) -> dict[str, Any]:
+    operation = draft["operation"]
+    if operation in {"create", "receipt_create"}:
+        return client.create_transaction(plan_id, draft["payload"])
+    if operation in {"update", "receipt_split", "receipt_categorize"}:
+        return client.update_transaction(plan_id, draft["transaction_id"], draft["payload"])
+    if operation == "delete":
+        return client.delete_transaction(plan_id, draft["transaction_id"])
+    raise CliError("Unsupported draft operation")
+
+
+def _finalize_delete_write(
+    draft: dict[str, Any], response: dict[str, Any], store: StateStore, client: YnabClient
+) -> dict[str, Any]:
+    draft["status"] = "verification_pending"
+    draft["stage"] = "delete_acknowledged"
+    draft["write_acknowledged_at"] = store.now()
+    store.save_draft(draft)
+    acknowledged = _extract_saved_transaction(response)
+    if acknowledged is not None and acknowledged.get("id") != draft["transaction_id"]:
+        draft["status"] = "uncertain"
+        draft["stage"] = "write_acknowledged_wrong_id"
+        store.save_draft(draft)
+        raise CliError(
+            "Deletion returned a different transaction id; reconcile the original target"
+        )
+    return deletion.finish(draft, deletion.readback(client, draft), store)
+
+
+def _finalize_acknowledged_write(
+    draft: dict[str, Any],
+    response: dict[str, Any],
+    store: StateStore,
+    client: YnabClient,
+    plan_id: str,
+) -> dict[str, Any]:
     saved = _extract_saved_transaction(response)
     if saved is None:
         if draft["operation"] in {"update", "receipt_split", "receipt_categorize"}:
@@ -445,6 +409,66 @@ def _apply_draft_locked(
     if draft["operation"] in {"receipt_split", "receipt_categorize", "receipt_create"}:
         return _finish_receipt_categorization(draft, saved, store, client)
     return _finish_verification(draft, saved, store)
+
+
+def _apply_draft_locked(
+    draft: dict[str, Any], store: StateStore, client: YnabClient
+) -> dict[str, Any]:
+    """Attempt a pending draft once and persist enough progress for recovery.
+
+    execute must validate the seal, confirmation, and pending status and hold
+    the draft lock plus the transaction lock when a target ID is known.
+    """
+    _check_draft_age(draft)
+    if (
+        draft.get("workflow") in {"receipt_split", "purchase_step"}
+        and draft["operation"] != "receipt_approval"
+    ):
+        require_category_shape(draft["payload"])
+    plan_id = draft["plan_id"]
+
+    def revalidate() -> None:
+        _revalidate_draft_target(draft, store, client, plan_id)
+
+    revalidate()
+    if draft["operation"] == "receipt_approval":
+        return _apply_receipt_approval_locked(draft, store, client)
+
+    # Save before the request so interrupted writes cannot remain eligible for apply.
+    # If persistence fails, execution stops before any transaction write is sent.
+    def before_send() -> None:
+        _check_draft_age(draft)
+        draft["status"] = "applying"
+        draft["stage"] = "write_started"
+        draft["apply_started_at"] = store.now()
+        store.save_draft(draft)
+        if draft["operation"] == "delete":
+            deletion.record_history(store, draft, "intent_saved")
+
+    def rate_limited() -> None:
+        draft["status"] = "pending"
+        draft["stage"] = "write_rate_limited"
+        store.save_draft(draft)
+
+    try:
+        with _write_guard(client, revalidate, before_send, rate_limited):
+            response = _dispatch_transaction_write(draft, client, plan_id)
+    except ApiError as exc:
+        rejected = exc.status is not None and 400 <= exc.status < 500
+        # A timeout, invalid response, or server failure can follow a committed write.
+        # Record uncertainty instead of making the draft pending for an automatic retry.
+        draft["status"] = "failed" if rejected else "uncertain"
+        draft["stage"] = "write_rejected" if rejected else "write_uncertain"
+        draft["apply_finished_at"] = store.now()
+        draft["error"] = {"status": exc.status}
+        store.save_draft(draft)
+        if draft["operation"] == "delete":
+            deletion.record_history(store, draft, draft["stage"])
+        raise
+
+    if draft["operation"] == "delete":
+        return _finalize_delete_write(draft, response, store, client)
+    return _finalize_acknowledged_write(draft, response, store, client, plan_id)
 
 
 def _reconcile_draft_locked(

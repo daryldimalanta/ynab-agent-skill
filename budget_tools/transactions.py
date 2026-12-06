@@ -21,7 +21,7 @@ from budget_tools.errors import CliError
 from budget_tools.receipts import validate_receipt_proposal
 from budget_tools.state import StateStore, read_private_json
 from budget_tools.utils import (
-    _canonical_subtransactions,
+    _canonical_subtransactions as _canonical_subtransactions,
     _currency_string,
     _fingerprint,
     _milliunits,
@@ -212,250 +212,332 @@ def _transaction_changes(args: argparse.Namespace, client: YnabClient, plan_id: 
         labels["flag"] = args.flag
     return changes, labels
 
+def _cmd_transactions_list_or_match(
+    args: argparse.Namespace, client: YnabClient, plan_id: str, *, command: str
+) -> None:
+    since = _parse_iso_date(args.since, allow_future=True)
+    until = _parse_iso_date(args.until, allow_future=True) if args.until else None
+    if until and until < since:
+        raise CliError("--until must be on or after --since")
+    transactions, account = _transaction_query(
+        client,
+        plan_id,
+        since=since,
+        until=until,
+        transaction_type=getattr(args, "type", None),
+        account_reference=getattr(args, "account", None),
+    )
+    requested_amount = None
+    if getattr(args, "outflow", None) is not None:
+        requested_amount = _milliunits(args.outflow, outflow=True)
+    elif getattr(args, "inflow", None) is not None:
+        requested_amount = _milliunits(args.inflow, outflow=False)
+    if requested_amount is not None:
+        transactions = [item for item in transactions if item.get("amount") == requested_amount]
+    # List responses already contain split lines; reuse the single-record
+    # formatter without an additional request for every transaction.
+    formatter = (
+        _transaction_detail if command == "list" and args.include_splits else _transaction_summary
+    )
+    summaries = [formatter(item) for item in transactions]
+    limit = args.limit
+    if limit is not None and limit < 1:
+        raise CliError("--limit must be at least 1")
+    displayed = summaries[:limit] if limit is not None else summaries
+    if command == "match":
+        # A display limit must not turn several candidates into a unique match.
+        count = len(summaries)
+        utils._json_output(
+            {
+                "match_status": "unique" if count == 1 else "not_found" if count == 0 else "ambiguous",
+                "candidate_count": count,
+                "truncated": limit is not None and count > limit,
+                "criteria": {
+                    "account_id": account.get("id") if account else None,
+                    "account_name": account.get("name") if account else None,
+                    "amount_milliunits": requested_amount,
+                    "since": since,
+                    "until": until,
+                },
+                "candidates": displayed,
+            }
+        )
+    else:
+        utils._json_output(displayed)
+
+
+def _cmd_transactions_receipt_create(
+    args: argparse.Namespace, client: YnabClient, store: StateStore, plan_id: str
+) -> None:
+    account = _resolve_account(client, plan_id, args.account)
+    if account.get("on_budget") is False:
+        raise CliError("Receipt creation requires an on-budget account")
+    if args.new_payee is not None:
+        _require_missing_payee(client, plan_id, args.new_payee)
+        payee: dict[str, Any] = {"id": None, "name": args.new_payee}
+    else:
+        payee = _resolve_payee(client, plan_id, args.payee)
+    if payee.get("transfer_account_id"):
+        raise CliError("Receipt creation does not support transfer payees")
+    current: dict[str, Any] = {
+        "id": None,
+        "account_id": account["id"],
+        "account_name": account.get("name"),
+        "date": _parse_iso_date(args.date),
+        "amount": _milliunits(
+            args.outflow if args.outflow is not None else args.inflow,
+            outflow=args.outflow is not None,
+        ),
+        "payee_id": payee["id"],
+        "payee_name": payee.get("name"),
+        "cleared": args.cleared,
+        "approved": False,
+        "deleted": False,
+        "category_id": None,
+        "memo": None,
+        "subtransactions": [],
+    }
+    proposal = _validated_receipt_proposal(client, plan_id, current, args.proposal)
+    payload = _receipt_payload(proposal, current)
+    payload.update(
+        {field: current[field] for field in ("account_id", "date", "amount", "payee_id", "cleared")}
+    )
+    if args.new_payee is not None:
+        payload["payee_name"] = args.new_payee
+    draft = _receipt_draft_shape(
+        draft_id=str(uuid.uuid4()),
+        operation="receipt_create",
+        plan_id=plan_id,
+        current=current,
+        proposal=proposal,
+        payload=payload,
+        created_at=store.now(),
+    )
+    draft["before_summary"] = None
+    draft["summary"]["account"] = account.get("name")
+    draft["summary"]["creates_new_transaction"] = True
+    if args.new_payee is not None:
+        draft["summary"]["creates_new_payee"] = True
+        draft["changes"]["new_payee"] = {"name": args.new_payee, "create_if_missing": True}
+    store.save_draft(draft)
+    utils._json_output(utils._draft_public(draft))
+
+
+def _cmd_transactions_receipt_existing(
+    args: argparse.Namespace,
+    client: YnabClient,
+    store: StateStore,
+    plan_id: str,
+    *,
+    command: str,
+) -> None:
+    current = client.get_transaction(plan_id, args.transaction_id)
+    if current.get("deleted"):
+        raise CliError("The transaction is deleted")
+    if current.get("transfer_account_id") or current.get("transfer_transaction_id"):
+        raise CliError("Receipt categorization does not support transfer transactions")
+    proposal = _validated_receipt_proposal(client, plan_id, current, args.proposal)
+    payload = _receipt_payload(proposal, current)
+    probe = _receipt_draft_shape(
+        draft_id="assessment",
+        operation="receipt_split",
+        plan_id=plan_id,
+        current=current,
+        proposal=proposal,
+        payload=payload,
+        created_at=store.now(),
+    )
+    existing_split = bool(current.get("subtransactions"))
+    split_check = _receipt_verification(probe, current, approved=None) if existing_split else None
+
+    if command == "assess-receipt":
+        if current.get("approved"):
+            route = "already_approved"
+        elif not existing_split:
+            route = (
+                "draft_split_available"
+                if payload.get("subtransactions")
+                else "draft_categorization_available"
+            )
+        elif split_check and split_check["verified"]:
+            route = "existing_split_matches"
+        else:
+            route = "manual_split_correction_required"
+        next_command = (
+            "transactions draft-receipt-categorize"
+            if route == "draft_categorization_available"
+            else "transactions draft-receipt-split"
+            if route == "draft_split_available"
+            else "transactions draft-receipt-approval"
+            if route == "existing_split_matches" and proposal["approve_after_verification"]
+            else None
+        )
+        utils._json_output(
+            {
+                "route": route,
+                "transaction": _transaction_detail(current),
+                "proposal": {
+                    "receipt": proposal["receipt"],
+                    "parent_memo": proposal["parent_memo"],
+                    "allocations": proposal["allocations"],
+                    "approve_after_verification": proposal["approve_after_verification"],
+                },
+                "verification": split_check,
+                "next_command": next_command,
+            }
+        )
+        return
+
+    if command in {"draft-receipt-categorize", "draft-receipt-split"}:
+        wants_split = command == "draft-receipt-split"
+        if wants_split != bool(payload.get("subtransactions")):
+            correct = (
+                "draft-receipt-split"
+                if payload.get("subtransactions")
+                else "draft-receipt-categorize"
+            )
+            raise CliError(f"Use transactions {correct} for this proposal category count")
+        if existing_split:
+            raise CliError(
+                "Existing split lines cannot be changed through the YNAB API; run assess-receipt"
+            )
+        if current.get("approved"):
+            raise CliError("Receipt categorization drafting requires an unapproved transaction")
+        operation = "receipt_split" if wants_split else "receipt_categorize"
+    else:
+        if not existing_split or not split_check or not split_check["verified"]:
+            raise CliError("The existing split does not exactly match the receipt proposal")
+        if current.get("approved"):
+            raise CliError("The matching transaction is already approved")
+        if not proposal["approve_after_verification"]:
+            raise CliError("The proposal does not request approval")
+        operation = "receipt_approval"
+
+    draft = _receipt_draft_shape(
+        draft_id=str(uuid.uuid4()),
+        operation=operation,
+        plan_id=plan_id,
+        current=current,
+        proposal=proposal,
+        payload=payload,
+        created_at=store.now(),
+    )
+    store.save_draft(draft)
+    utils._json_output(utils._draft_public(draft))
+
+
+def _cmd_transactions_draft_create(
+    args: argparse.Namespace, client: YnabClient, store: StateStore, plan_id: str
+) -> None:
+    changes, labels = _transaction_changes(args, client, plan_id)
+    required = {"account_id", "date", "amount"}
+    missing = sorted(required.difference(changes))
+    if missing:
+        raise CliError(f"Create draft is missing required fields: {', '.join(missing)}")
+    draft = {
+        "id": str(uuid.uuid4()),
+        "operation": "create",
+        "status": "pending",
+        "stage": "drafted",
+        "created_at": store.now(),
+        "plan_id": plan_id,
+        "payload": changes,
+        "changes": labels,
+        "summary": {
+            "date": changes["date"],
+            "amount_currency": _currency_string(changes["amount"]),
+            "account": labels.get("account"),
+            "payee": labels.get("payee"),
+            "category": labels.get("category"),
+        },
+    }
+    store.save_draft(draft)
+    utils._json_output(utils._draft_public(draft))
+
+
+def _cmd_transactions_draft_update(
+    args: argparse.Namespace, client: YnabClient, store: StateStore, plan_id: str
+) -> None:
+    current = client.get_transaction(plan_id, args.transaction_id)
+    changes, labels = _transaction_changes(args, client, plan_id)
+    if not changes:
+        raise CliError("At least one transaction change is required")
+    if changes.get("approved") is True and len(changes) > 1:
+        raise CliError("Approval must be drafted separately from other transaction changes")
+    if current.get("subtransactions") and ({"date", "amount"} & set(changes)):
+        raise CliError("Date and amount changes are blocked for existing split transactions")
+    draft: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "operation": "update",
+        "status": "pending",
+        "stage": "drafted",
+        "created_at": store.now(),
+        "plan_id": plan_id,
+        "transaction_id": current["id"],
+        "before_fingerprint": _fingerprint(current),
+        "before_summary": _transaction_summary(current),
+        "before_invariants": _transaction_invariants(current),
+        "payload": changes,
+        "changes": labels,
+        "summary": {
+            "transaction_id": current["id"],
+            "date": current.get("date"),
+            "amount_currency": _currency_string(current.get("amount")),
+            "payee": current.get("payee_name"),
+        },
+    }
+    if "payee_name" in changes:
+        draft["summary"]["creates_new_payee"] = True
+    store.save_draft(draft)
+    utils._json_output(utils._draft_public(draft))
+
+
 def cmd_transactions(args: argparse.Namespace, store: StateStore) -> None:
     plan_id = _selected_plan(store)
     client = utils._client()
     command = args.transactions_command
     if command in {"list", "match"}:
-        since = _parse_iso_date(args.since, allow_future=True)
-        until = _parse_iso_date(args.until, allow_future=True) if args.until else None
-        if until and until < since:
-            raise CliError("--until must be on or after --since")
-        transactions, account = _transaction_query(
-            client, plan_id, since=since, until=until,
-            transaction_type=getattr(args, "type", None),
-            account_reference=getattr(args, "account", None),
-        )
-        requested_amount = None
-        if getattr(args, "outflow", None) is not None:
-            requested_amount = _milliunits(args.outflow, outflow=True)
-        elif getattr(args, "inflow", None) is not None:
-            requested_amount = _milliunits(args.inflow, outflow=False)
-        if requested_amount is not None:
-            transactions = [item for item in transactions if item.get("amount") == requested_amount]
-        # List responses already contain split lines; reuse the single-record
-        # formatter without an additional request for every transaction.
-        formatter = _transaction_detail if command == "list" and args.include_splits else _transaction_summary
-        summaries = [formatter(item) for item in transactions]
-        limit = args.limit
-        if limit is not None and limit < 1:
-            raise CliError("--limit must be at least 1")
-        displayed = summaries[:limit] if limit is not None else summaries
-        if command == "match":
-            # A display limit must not turn several candidates into a unique match.
-            count = len(summaries)
-            utils._json_output(
-                {
-                    "match_status": "unique" if count == 1 else "not_found" if count == 0 else "ambiguous",
-                    "candidate_count": count,
-                    "truncated": limit is not None and count > limit,
-                    "criteria": {
-                        "account_id": account.get("id") if account else None,
-                        "account_name": account.get("name") if account else None,
-                        "amount_milliunits": requested_amount,
-                        "since": since,
-                        "until": until,
-                    },
-                    "candidates": displayed,
-                }
-            )
-        else:
-            utils._json_output(displayed)
+        _cmd_transactions_list_or_match(args, client, plan_id, command=command)
         return
     if command == "get":
         utils._json_output(_transaction_detail(client.get_transaction(plan_id, args.transaction_id)))
         return
-
     if command == "draft-receipt-create":
-        account = _resolve_account(client, plan_id, args.account)
-        if account.get("on_budget") is False:
-            raise CliError("Receipt creation requires an on-budget account")
-        if args.new_payee is not None:
-            _require_missing_payee(client, plan_id, args.new_payee)
-            payee = {"id": None, "name": args.new_payee}
-        else:
-            payee = _resolve_payee(client, plan_id, args.payee)
-        if payee.get("transfer_account_id"):
-            raise CliError("Receipt creation does not support transfer payees")
-        current = {
-            "id": None, "account_id": account["id"], "account_name": account.get("name"),
-            "date": _parse_iso_date(args.date),
-            "amount": _milliunits(args.outflow if args.outflow is not None else args.inflow,
-                                  outflow=args.outflow is not None),
-            "payee_id": payee["id"], "payee_name": payee.get("name"),
-            "cleared": args.cleared, "approved": False, "deleted": False,
-            "category_id": None, "memo": None, "subtransactions": [],
-        }
-        proposal = _validated_receipt_proposal(client, plan_id, current, args.proposal)
-        payload = _receipt_payload(proposal, current)
-        payload.update({field: current[field] for field in
-                        ("account_id", "date", "amount", "payee_id", "cleared")})
-        if args.new_payee is not None:
-            payload["payee_name"] = args.new_payee
-        draft = _receipt_draft_shape(
-            draft_id=str(uuid.uuid4()), operation="receipt_create", plan_id=plan_id,
-            current=current, proposal=proposal, payload=payload, created_at=store.now())
-        draft["before_summary"] = None
-        draft["summary"]["account"] = account.get("name")
-        draft["summary"]["creates_new_transaction"] = True
-        if args.new_payee is not None:
-            draft["summary"]["creates_new_payee"] = True
-            draft["changes"]["new_payee"] = {"name": args.new_payee, "create_if_missing": True}
-        store.save_draft(draft)
-        utils._json_output(utils._draft_public(draft))
+        _cmd_transactions_receipt_create(args, client, store, plan_id)
         return
-
-    if command in {"assess-receipt", "draft-receipt-categorize", "draft-receipt-split", "draft-receipt-approval"}:
-        current = client.get_transaction(plan_id, args.transaction_id)
-        if current.get("deleted"):
-            raise CliError("The transaction is deleted")
-        if current.get("transfer_account_id") or current.get("transfer_transaction_id"):
-            raise CliError("Receipt categorization does not support transfer transactions")
-        proposal = _validated_receipt_proposal(client, plan_id, current, args.proposal)
-        payload = _receipt_payload(proposal, current)
-        probe = _receipt_draft_shape(
-            draft_id="assessment", operation="receipt_split", plan_id=plan_id,
-            current=current, proposal=proposal, payload=payload, created_at=store.now(),
-        )
-        existing_split = bool(current.get("subtransactions"))
-        split_check = _receipt_verification(probe, current, approved=None) if existing_split else None
-
-        if command == "assess-receipt":
-            if current.get("approved"):
-                route = "already_approved"
-            elif not existing_split:
-                route = "draft_split_available" if payload.get("subtransactions") else "draft_categorization_available"
-            elif split_check and split_check["verified"]:
-                route = "existing_split_matches"
-            else:
-                route = "manual_split_correction_required"
-            utils._json_output(
-                {
-                    "route": route,
-                    "transaction": _transaction_detail(current),
-                    "proposal": {
-                        "receipt": proposal["receipt"],
-                        "parent_memo": proposal["parent_memo"],
-                        "allocations": proposal["allocations"],
-                        "approve_after_verification": proposal["approve_after_verification"],
-                    },
-                    "verification": split_check,
-                    "next_command": (
-                        "transactions draft-receipt-categorize" if route == "draft_categorization_available"
-                        else "transactions draft-receipt-split" if route == "draft_split_available"
-                        else "transactions draft-receipt-approval" if route == "existing_split_matches"
-                        and proposal["approve_after_verification"] else None
-                    ),
-                }
-            )
-            return
-
-        if command in {"draft-receipt-categorize", "draft-receipt-split"}:
-            wants_split = command == "draft-receipt-split"
-            if wants_split != bool(payload.get("subtransactions")):
-                correct = "draft-receipt-split" if payload.get("subtransactions") else "draft-receipt-categorize"
-                raise CliError(f"Use transactions {correct} for this proposal category count")
-            if existing_split:
-                raise CliError(
-                    "Existing split lines cannot be changed through the YNAB API; run assess-receipt"
-                )
-            if current.get("approved"):
-                raise CliError("Receipt categorization drafting requires an unapproved transaction")
-            operation = "receipt_split" if wants_split else "receipt_categorize"
-        else:
-            if not existing_split or not split_check or not split_check["verified"]:
-                raise CliError("The existing split does not exactly match the receipt proposal")
-            if current.get("approved"):
-                raise CliError("The matching transaction is already approved")
-            if not proposal["approve_after_verification"]:
-                raise CliError("The proposal does not request approval")
-            operation = "receipt_approval"
-
-        draft_id = str(uuid.uuid4())
-        draft = _receipt_draft_shape(
-            draft_id=draft_id, operation=operation, plan_id=plan_id,
-            current=current, proposal=proposal, payload=payload, created_at=store.now(),
-        )
-        store.save_draft(draft)
-        utils._json_output(utils._draft_public(draft))
+    if command in {
+        "assess-receipt",
+        "draft-receipt-categorize",
+        "draft-receipt-split",
+        "draft-receipt-approval",
+    }:
+        _cmd_transactions_receipt_existing(args, client, store, plan_id, command=command)
         return
-
     if command == "draft-create":
-        changes, labels = _transaction_changes(args, client, plan_id)
-        required = {"account_id", "date", "amount"}
-        missing = sorted(required.difference(changes))
-        if missing:
-            raise CliError(f"Create draft is missing required fields: {', '.join(missing)}")
-        draft_id = str(uuid.uuid4())
-        draft = {
-            "id": draft_id,
-            "operation": "create",
-            "status": "pending",
-            "stage": "drafted",
-            "created_at": store.now(),
-            "plan_id": plan_id,
-            "payload": changes,
-            "changes": labels,
-            "summary": {
-                "date": changes["date"],
-                "amount_currency": _currency_string(changes["amount"]),
-                "account": labels.get("account"),
-                "payee": labels.get("payee"),
-                "category": labels.get("category"),
-            },
-        }
-        store.save_draft(draft)
-        utils._json_output(utils._draft_public(draft))
+        _cmd_transactions_draft_create(args, client, store, plan_id)
         return
-
     if command == "draft-restore-deletion":
         from budget_tools import deletion
+
         draft = deletion.create_restoration_draft(client, store, args.deletion_draft_id)
         utils._json_output(utils._draft_public(draft))
         return
-
     if command == "draft-delete":
         from budget_tools import deletion
+
         account = _resolve_account(client, plan_id, args.account)
-        draft = deletion.create_draft(client, store, args.transaction_id, account["id"], args.reason,
-                                      allow_protected=args.allow_protected)
+        draft = deletion.create_draft(
+            client,
+            store,
+            args.transaction_id,
+            account["id"],
+            args.reason,
+            allow_protected=args.allow_protected,
+        )
         utils._json_output(utils._draft_public(draft))
         return
-
     if command == "draft-update":
-        current = client.get_transaction(plan_id, args.transaction_id)
-        changes, labels = _transaction_changes(args, client, plan_id)
-        if not changes:
-            raise CliError("At least one transaction change is required")
-        if changes.get("approved") is True and len(changes) > 1:
-            raise CliError("Approval must be drafted separately from other transaction changes")
-        if current.get("subtransactions") and ({"date", "amount"} & set(changes)):
-            raise CliError("Date and amount changes are blocked for existing split transactions")
-        draft_id = str(uuid.uuid4())
-        draft = {
-            "id": draft_id,
-            "operation": "update",
-            "status": "pending",
-            "stage": "drafted",
-            "created_at": store.now(),
-            "plan_id": plan_id,
-            "transaction_id": current["id"],
-            "before_fingerprint": _fingerprint(current),
-            "before_summary": _transaction_summary(current),
-            "before_invariants": _transaction_invariants(current),
-            "payload": changes,
-            "changes": labels,
-            "summary": {
-                "transaction_id": current["id"],
-                "date": current.get("date"),
-                "amount_currency": _currency_string(current.get("amount")),
-                "payee": current.get("payee_name"),
-            },
-        }
-        if "payee_name" in changes:
-            draft["summary"]["creates_new_payee"] = True
-        store.save_draft(draft)
-        utils._json_output(utils._draft_public(draft))
+        _cmd_transactions_draft_update(args, client, store, plan_id)
         return
     raise CliError("Unknown transactions command")
 def _validated_receipt_proposal(
@@ -608,6 +690,8 @@ def _verification(payload: dict[str, Any], saved: dict[str, Any]) -> dict[str, A
     mismatches = {}
     for field, expected in payload.items():
         actual = saved.get(field)
+        expected_value: Any
+        actual_value: Any
         if field == "subtransactions":
             expected_value = _canonical_subtransactions(expected)
             actual_value = _canonical_subtransactions(actual)

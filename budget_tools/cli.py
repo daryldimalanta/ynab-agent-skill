@@ -13,9 +13,10 @@ for the module map and receipt state transitions.
 from __future__ import annotations
 
 import argparse
-import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+import sys
+from typing import Any
 
 from budget_tools import (
     __version__,
@@ -28,32 +29,30 @@ from budget_tools import (
     transaction_workflow,
     utils,
 )
-from budget_tools.api import ApiError, YnabClient
+from budget_tools.api import ApiError, YnabClient as YnabClient
 from budget_tools.errors import CliError
 from budget_tools.keychain import KeychainError
 from budget_tools.receipts import ReceiptProposalError
 from budget_tools.state import StateError, StateStore, TERMS_VERSION, read_private_json
-from budget_tools.transaction_workflow import _check_draft_age
+
+# Explicit re-exports preserved for existing test callers and mutation-support patch_everywhere.
+from budget_tools.transaction_workflow import _check_draft_age as _check_draft_age
 from budget_tools.transactions import (
-    _canonical_subtransactions,  # re-exported for existing callers
-    _extract_saved_transaction,
-    _generic_expected,
-    _receipt_verification,
-    _transaction_detail,
-    _transaction_summary,
-    _verification,
+    _canonical_subtransactions as _canonical_subtransactions,
+    _receipt_verification as _receipt_verification,
+    _transaction_detail as _transaction_detail,
+    _transaction_summary as _transaction_summary,
     cmd_transactions,
 )
 from budget_tools.utils import (
     _category_records,
-    _currency_string,
+    _currency_string as _currency_string,
     _draft_public,
-    _fingerprint,  # re-exported for existing callers
-    _milliunits,
-    _new_payee_name,
-    _record_created_payee,
+    _fingerprint as _fingerprint,
+    _milliunits as _milliunits,
+    _record_created_payee as _record_created_payee,
     _require_api_ready,
-    _require_missing_payee,
+    _require_missing_payee as _require_missing_payee,
     _resolve_named_resource,
     _selected_plan,
 )
@@ -227,7 +226,7 @@ def cmd_payees(args: argparse.Namespace, store: StateStore) -> None:
 
 def cmd_purchases(args: argparse.Namespace, store: StateStore) -> None:
     from budget_tools import purchases
-    from budget_tools.state import read_private_json
+
     command = args.purchases_command
     if command == "list":
         utils._json_output([{k: r.get(k) for k in ("id", "status", "generation", "remaining", "inflight_draft_id")}
@@ -421,14 +420,7 @@ def _add_mutation_fields(parser: argparse.ArgumentParser, *, create: bool) -> No
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="ynab-agent-skill",
-        description="Read YNAB budgets and transactions, and prepare explicitly reviewed changes.",
-    )
-    parser.add_argument("--version", action="version", version=f"ynab-agent-skill {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
-
+def _add_setup_parsers(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     terms = commands.add_parser("terms", help="Review and acknowledge the required third-party notice")
     terms_commands = terms.add_subparsers(dest="terms_command", required=True)
     terms_commands.add_parser("status")
@@ -461,39 +453,49 @@ def build_parser() -> argparse.ArgumentParser:
     category_group.add_argument("--group-id", help="Exact eligible parent category group UUID")
     commands.add_parser("payees", help="List plan payees")
 
-    schedules = commands.add_parser("scheduled-transactions", help="Inspect future templates and prepare reviewed lifecycle changes")
+
+def _add_scheduled_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    schedules = commands.add_parser(
+        "scheduled-transactions",
+        help="Inspect future templates and prepare reviewed lifecycle changes",
+    )
     schedule_commands = schedules.add_subparsers(dest="scheduled_command", required=True)
     schedule_list = schedule_commands.add_parser("list")
-    for option in ("account", "since", "until"):
-        schedule_list.add_argument("--" + option)
+    for field_name in ("account", "since", "until"):
+        schedule_list.add_argument("--" + field_name)
     schedule_list.add_argument("--limit", type=int)
     schedule_commands.add_parser("get").add_argument("schedule_id")
     for action in ("create", "update"):
-        option = schedule_commands.add_parser("draft-" + action)
+        subparser = schedule_commands.add_parser("draft-" + action)
         create = action == "create"
         if not create:
-            option.add_argument("schedule_id")
-        option.add_argument("--account", required=create)
-        option.add_argument("--date", required=create)
-        option.add_argument("--frequency", choices=scheduled.FREQUENCIES, required=create)
-        amount = option.add_mutually_exclusive_group(required=create)
+            subparser.add_argument("schedule_id")
+        subparser.add_argument("--account", required=create)
+        subparser.add_argument("--date", required=create)
+        subparser.add_argument("--frequency", choices=scheduled.FREQUENCIES, required=create)
+        amount = subparser.add_mutually_exclusive_group(required=create)
         amount.add_argument("--outflow")
         amount.add_argument("--inflow")
-        category = option.add_mutually_exclusive_group(required=create)
+        category = subparser.add_mutually_exclusive_group(required=create)
         category.add_argument("--category")
         category.add_argument("--uncategorized", action="store_true")
-        payee = option.add_mutually_exclusive_group(required=create)
+        payee = subparser.add_mutually_exclusive_group(required=create)
         payee.add_argument("--payee")
-        payee.add_argument("--new-payee", help="Exact confirmed missing name; 200-character schedule limit")
+        payee.add_argument(
+            "--new-payee", help="Exact confirmed missing name; 200-character schedule limit"
+        )
         payee.add_argument("--no-payee", action="store_true")
-        memo = option.add_mutually_exclusive_group()
+        memo = subparser.add_mutually_exclusive_group()
         memo.add_argument("--memo")
         memo.add_argument("--clear-memo", action="store_true")
-        flag = option.add_mutually_exclusive_group()
+        flag = subparser.add_mutually_exclusive_group()
         flag.add_argument("--flag", choices=[f for f in scheduled.FLAGS if f is not None])
         flag.add_argument("--clear-flag", action="store_true")
         if create:
-            option.add_argument("--duplicate-reason", help="Explicit reviewed intent to create despite duplicate candidates")
+            subparser.add_argument(
+                "--duplicate-reason",
+                help="Explicit reviewed intent to create despite duplicate candidates",
+            )
     removal = schedule_commands.add_parser("draft-delete")
     removal.add_argument("schedule_id")
     removal.add_argument("--account", required=True)
@@ -503,21 +505,41 @@ def build_parser() -> argparse.ArgumentParser:
     recreation.add_argument("--date", required=True)
     schedule_commands.add_parser("cancel-draft").add_argument("draft_id")
 
-    budgets = commands.add_parser("budgets", help="Read monthly budgets and draft category assignments")
+
+def _add_budgets_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    budgets = commands.add_parser(
+        "budgets", help="Read monthly budgets and draft category assignments"
+    )
     budget_commands = budgets.add_subparsers(dest="budgets_command", required=True)
-    budget_commands.add_parser("months", help="List monthly assigned, activity and Ready to Assign amounts")
-    budget_get = budget_commands.add_parser("get", help="Read assigned, activity and available by category")
+    budget_commands.add_parser(
+        "months", help="List monthly assigned, activity and Ready to Assign amounts"
+    )
+    budget_get = budget_commands.add_parser(
+        "get", help="Read assigned, activity and available by category"
+    )
     budget_get.add_argument("month", help="Explicit YYYY-MM or YYYY-MM-01")
     budget_get.add_argument("--category", help="Exact category, 'Group: Category', or id")
-    budget_assign = budget_commands.add_parser("draft-assign", help="Prepare a reviewed assignment; makes no API write")
+    budget_assign = budget_commands.add_parser(
+        "draft-assign", help="Prepare a reviewed assignment; makes no API write"
+    )
     budget_assign.add_argument("month", help="Explicit YYYY-MM or YYYY-MM-01")
-    budget_assign.add_argument("--category", required=True, help="Exact category, 'Group: Category', or id")
+    budget_assign.add_argument(
+        "--category", required=True, help="Exact category, 'Group: Category', or id"
+    )
     assignment = budget_assign.add_mutually_exclusive_group(required=True)
-    assignment.add_argument("--assigned", help="New total assigned amount; use --assigned=-AMOUNT for negatives")
+    assignment.add_argument(
+        "--assigned", help="New total assigned amount; use --assigned=-AMOUNT for negatives"
+    )
     assignment.add_argument("--increase", help="Positive amount to add to the current assignment")
-    assignment.add_argument("--decrease", help="Positive amount to subtract from the current assignment")
+    assignment.add_argument(
+        "--decrease", help="Positive amount to subtract from the current assignment"
+    )
 
-    transactions = commands.add_parser("transactions", help="Read transactions and create write drafts")
+
+def _add_transactions_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    transactions = commands.add_parser(
+        "transactions", help="Read transactions and create write drafts"
+    )
     transaction_commands = transactions.add_subparsers(dest="transactions_command", required=True)
     list_parser = transaction_commands.add_parser("list")
     list_parser.add_argument("--since", required=True, help="Required inclusive start date")
@@ -528,8 +550,11 @@ def build_parser() -> argparse.ArgumentParser:
     list_amount.add_argument("--outflow", help="Exact positive outflow amount")
     list_amount.add_argument("--inflow", help="Exact positive inflow amount")
     list_parser.add_argument("--limit", type=int)
-    list_parser.add_argument("--include-splits", action="store_true",
-                             help="Include full details and split lines from the list response (no per-record reads)")
+    list_parser.add_argument(
+        "--include-splits",
+        action="store_true",
+        help="Include full details and split lines from the list response (no per-record reads)",
+    )
     match_parser = transaction_commands.add_parser("match")
     match_parser.add_argument("--since", required=True, help="Required inclusive start date")
     match_parser.add_argument("--until", required=True, help="Required inclusive end date")
@@ -540,15 +565,20 @@ def build_parser() -> argparse.ArgumentParser:
     match_parser.add_argument("--limit", type=int, default=10)
     get_parser = transaction_commands.add_parser("get")
     get_parser.add_argument("transaction_id")
-    categorize_parser = transaction_commands.add_parser("draft-receipt-categorize",
-        help="Draft receipt categorization for exactly one distinct category, without split rows")
+    categorize_parser = transaction_commands.add_parser(
+        "draft-receipt-categorize",
+        help="Draft receipt categorization for exactly one distinct category, without split rows",
+    )
     categorize_parser.add_argument("transaction_id")
     categorize_parser.add_argument("--proposal", required=True)
-    receipt_parser = transaction_commands.add_parser("draft-receipt-split",
-        help="Draft a receipt split requiring at least two distinct categories")
+    receipt_parser = transaction_commands.add_parser(
+        "draft-receipt-split",
+        help="Draft a receipt split requiring at least two distinct categories",
+    )
     receipt_parser.add_argument("transaction_id")
     receipt_parser.add_argument(
-        "--proposal", required=True,
+        "--proposal",
+        required=True,
         help="Path to a local mode-600 receipt proposal JSON file",
     )
     assess_parser = transaction_commands.add_parser("assess-receipt")
@@ -557,14 +587,18 @@ def build_parser() -> argparse.ArgumentParser:
     approval_parser = transaction_commands.add_parser("draft-receipt-approval")
     approval_parser.add_argument("transaction_id")
     approval_parser.add_argument("--proposal", required=True)
-    receipt_create = transaction_commands.add_parser("draft-receipt-create",
-        help="Explicitly draft a NEW regular or split receipt transaction; never a fallback for an unmatched import")
+    receipt_create = transaction_commands.add_parser(
+        "draft-receipt-create",
+        help="Explicitly draft a NEW regular or split receipt transaction; never a fallback for an unmatched import",
+    )
     receipt_create.add_argument("--account", required=True)
     receipt_create.add_argument("--date", required=True)
     receipt_payee = receipt_create.add_mutually_exclusive_group(required=True)
     receipt_payee.add_argument("--payee", help="Exact existing, non-transfer payee")
-    receipt_payee.add_argument("--new-payee",
-        help="Exact missing payee name, only after the user agrees to create it; draft review still required")
+    receipt_payee.add_argument(
+        "--new-payee",
+        help="Exact missing payee name, only after the user agrees to create it; draft review still required",
+    )
     receipt_create.add_argument("--proposal", required=True)
     receipt_create.add_argument("--cleared", choices=["uncleared", "cleared"], default="uncleared")
     receipt_amount = receipt_create.add_mutually_exclusive_group(required=True)
@@ -577,24 +611,33 @@ def build_parser() -> argparse.ArgumentParser:
     _add_mutation_fields(update_parser, create=False)
 
     delete_parser = transaction_commands.add_parser(
-        "draft-delete", help="Review removal of one exact transaction; protected records require explicit exception")
+        "draft-delete",
+        help="Review removal of one exact transaction; protected records require explicit exception",
+    )
     delete_parser.add_argument("transaction_id")
     delete_parser.add_argument("--account", required=True, help="Exact account name or id")
     delete_parser.add_argument("--reason", required=True, help="Explicit purpose of deleting this record")
-    delete_parser.add_argument("--allow-protected", action="store_true",
-        help="Draft an explicit exception for approved/posted/reconciled records; additional apply confirmation required")
+    delete_parser.add_argument(
+        "--allow-protected",
+        action="store_true",
+        help="Draft an explicit exception for approved/posted/reconciled records; additional apply confirmation required",
+    )
 
     restore_parser = transaction_commands.add_parser("draft-restore-deletion")
     restore_parser.add_argument("deletion_draft_id")
 
-    purchases_parser = commands.add_parser("purchases", help="Review online order estimates, posted charges and remaining items")
+
+def _add_purchases_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    purchases_parser = commands.add_parser(
+        "purchases", help="Review online order estimates, posted charges and remaining items"
+    )
     purchase_commands = purchases_parser.add_subparsers(dest="purchases_command", required=True)
     purchase_commands.add_parser("list")
     purchase_get = purchase_commands.add_parser("get")
     purchase_get.add_argument("purchase_id")
     for name in ("preview", "draft-create"):
-        option = purchase_commands.add_parser(name)
-        option.add_argument("--proposal", required=True, help="Private extracted order evidence JSON")
+        subparser = purchase_commands.add_parser(name)
+        subparser.add_argument("--proposal", required=True, help="Private extracted order evidence JSON")
     correction = purchase_commands.add_parser("draft-reconcile")
     correction.add_argument("purchase_id")
     correction.add_argument("--proposal", required=True)
@@ -603,14 +646,17 @@ def build_parser() -> argparse.ArgumentParser:
     investigation.add_argument("--since")
     investigation.add_argument("--until")
     for name in ("recover", "draft-adopt", "draft-finalize"):
-        option = purchase_commands.add_parser(name)
-        option.add_argument("transaction_id")
-        option.add_argument("--account", required=True)
-        option.add_argument("--since")
-        option.add_argument("--until")
+        subparser = purchase_commands.add_parser(name)
+        subparser.add_argument("transaction_id")
+        subparser.add_argument("--account", required=True)
+        subparser.add_argument("--since")
+        subparser.add_argument("--until")
         if name in {"draft-adopt", "draft-finalize"}:
-            option.add_argument("--evidence", required=True)
-    fresh = purchase_commands.add_parser("draft-resume", help="Prepare fresh review of resolved partial/expired batch; API reads only")
+            subparser.add_argument("--evidence", required=True)
+    fresh = purchase_commands.add_parser(
+        "draft-resume",
+        help="Prepare fresh review of resolved partial/expired batch; API reads only",
+    )
     fresh.add_argument("draft_id")
     fresh.add_argument("--evidence", required=True)
     cancel = purchase_commands.add_parser("cancel-draft")
@@ -622,32 +668,51 @@ def build_parser() -> argparse.ArgumentParser:
     recovery.add_argument("--transaction-id", required=True)
     recovery.add_argument("--evidence", required=True)
 
+
+def _add_drafts_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     drafts = commands.add_parser("drafts", help="Review or explicitly apply immutable write drafts")
     draft_commands = drafts.add_subparsers(dest="drafts_command", required=True)
     draft_commands.add_parser("list")
-    draft_commands.add_parser("deletion-history", help="Create or locate shared private deletion history; no API access")
+    draft_commands.add_parser(
+        "deletion-history",
+        help="Create or locate shared private deletion history; no API access",
+    )
     show = draft_commands.add_parser("show")
     show.add_argument("draft_id")
     apply = draft_commands.add_parser("apply")
     apply.add_argument("draft_id")
     apply.add_argument("--confirm", required=True, help="Must exactly match the draft id")
-    apply.add_argument("--confirm-protected",
-        help="Exact transaction id, only after explicit approval of a protected deletion")
-    apply.add_argument("--confirm-adopt", help="Exact provisional transaction ID for explicit purchase adoption")
+    apply.add_argument(
+        "--confirm-protected",
+        help="Exact transaction id, only after explicit approval of a protected deletion",
+    )
+    apply.add_argument(
+        "--confirm-adopt", help="Exact provisional transaction ID for explicit purchase adoption"
+    )
     reconcile = draft_commands.add_parser("reconcile")
     reconcile.add_argument("draft_id")
     resume = draft_commands.add_parser("resume")
     resume.add_argument("draft_id")
     resume.add_argument("--confirm", required=True, help="Must exactly match the draft id")
-    resume.add_argument("--confirm-adopt", help="Exact provisional transaction ID for unfinished purchase adoption")
+    resume.add_argument(
+        "--confirm-adopt", help="Exact provisional transaction ID for unfinished purchase adoption"
+    )
 
-    prefs = commands.add_parser("preferences", help="Validate preference discovery, alignment, and maintenance state")
+
+def _add_preferences_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    prefs = commands.add_parser(
+        "preferences", help="Validate preference discovery, alignment, and maintenance state"
+    )
     prefs_commands = prefs.add_subparsers(dest="preferences_command", required=True)
     prefs_validate = prefs_commands.add_parser(
         "validate",
         help="Validate a private preference-check context offline without touching YNAB or external providers",
     )
-    prefs_validate.add_argument("--context", required=True, help="Path to a private mode-600 preference context JSON file")
+    prefs_validate.add_argument(
+        "--context",
+        required=True,
+        help="Path to a private mode-600 preference context JSON file",
+    )
     prefs_validate.add_argument("--draft-id", help="Optional sealed draft ID to inspect read-only")
     prefs_validate.add_argument(
         "--require-maintenance-resolved",
@@ -659,7 +724,56 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Configured safe preference source ID that must be covered by the context (repeatable)",
     )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ynab-agent-skill",
+        description="Read YNAB budgets and transactions, and prepare explicitly reviewed changes.",
+    )
+    parser.add_argument("--version", action="version", version=f"ynab-agent-skill {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+    _add_setup_parsers(commands)
+    _add_scheduled_parser(commands)
+    _add_budgets_parser(commands)
+    _add_transactions_parser(commands)
+    _add_purchases_parser(commands)
+    _add_drafts_parser(commands)
+    _add_preferences_parser(commands)
     return parser
+
+
+def _dispatch_command(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, state: StateStore
+) -> int:
+    match args.command:
+        case "terms":
+            cmd_terms(args, state)
+        case "auth":
+            cmd_auth(args, state)
+        case "plans":
+            cmd_plans(args, state)
+        case "accounts":
+            cmd_accounts(args, state)
+        case "categories":
+            cmd_categories(args, state)
+        case "payees":
+            cmd_payees(args, state)
+        case "budgets":
+            cmd_budgets(args, state)
+        case "transactions":
+            cmd_transactions(args, state)
+        case "scheduled-transactions":
+            cmd_scheduled(args, state)
+        case "purchases":
+            cmd_purchases(args, state)
+        case "drafts":
+            cmd_drafts(args, state)
+        case "preferences":
+            return cmd_preferences(args, state)
+        case _:
+            parser.error("Unknown command")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) -> int:
@@ -669,45 +783,32 @@ def main(argv: Sequence[str] | None = None, *, store: StateStore | None = None) 
     args = parser.parse_args(argv)
     try:
         state = store or StateStore()
-        if args.command == "terms":
-            cmd_terms(args, state)
-        elif args.command == "auth":
-            cmd_auth(args, state)
-        elif args.command == "plans":
-            cmd_plans(args, state)
-        elif args.command == "accounts":
-            cmd_accounts(args, state)
-        elif args.command == "categories":
-            cmd_categories(args, state)
-        elif args.command == "payees":
-            cmd_payees(args, state)
-        elif args.command == "budgets":
-            cmd_budgets(args, state)
-        elif args.command == "transactions":
-            cmd_transactions(args, state)
-        elif args.command == "scheduled-transactions":
-            cmd_scheduled(args, state)
-        elif args.command == "purchases":
-            cmd_purchases(args, state)
-        elif args.command == "drafts":
-            cmd_drafts(args, state)
-        elif args.command == "preferences":
-            return cmd_preferences(args, state)
-        else:
-            parser.error("Unknown command")
+        return _dispatch_command(parser, args, state)
     except (
-        ApiError, CliError, KeychainError, ReceiptProposalError,
-        StateError, ValueError, KeyError, OverflowError,
+        ApiError,
+        CliError,
+        KeychainError,
+        ReceiptProposalError,
+        StateError,
+        ValueError,
     ) as exc:
         print(f"ynab-agent-skill: {exc}", file=sys.stderr)
         return 1
+    except (KeyError, OverflowError):
+        print("ynab-agent-skill: Malformed or out-of-range record data", file=sys.stderr)
+        return 1
     except OSError:
-        print("ynab-agent-skill: Local state I/O failed; reconcile any attempted write before retrying", file=sys.stderr)
+        print(
+            "ynab-agent-skill: Local state I/O failed; reconcile any attempted write before retrying",
+            file=sys.stderr,
+        )
         return 1
     except KeyboardInterrupt:
-        print("ynab-agent-skill: Interrupted. Progress is saved; inspect the draft and reconcile any uncertain write before resuming.", file=sys.stderr)
+        print(
+            "ynab-agent-skill: Interrupted. Progress is saved; inspect the draft and reconcile any uncertain write before resuming.",
+            file=sys.stderr,
+        )
         return 130
-    return 0
 
 
 if __name__ == "__main__":

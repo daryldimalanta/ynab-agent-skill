@@ -800,20 +800,13 @@ def recovery_marker(memo: str) -> str:
     return "" if separator and key in known_fields else text(final, "recovered automation marker")
 
 
-def recover(
-    client: YnabClient,
-    store: StateStore,
-    transaction_id: str,
-    account_reference: str,
+def _reconstruct_model_from_estimate(
+    pending: dict[str, Any],
     *,
-    since: str | None = None,
-    until: str | None = None,
-) -> dict[str, Any]:
-    """Reconstruct readable current records; never infer ownership or approval."""
-    plan = _selected_plan(store)
-    account, currency = context(client, plan, account_reference)
-    pending = client.get_transaction(plan, transaction_id)
-    deletion.require_eligible(pending, transaction_id, account["id"], allow_protected=True)
+    plan: str,
+    account: dict[str, Any],
+    currency: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, str], int, int, int]:
     memo_lines = (pending.get("memo") or "").splitlines()
     if not memo_lines or memo_lines[0] not in memos.ESTIMATE_HEADERS:
         raise CliError(
@@ -847,7 +840,7 @@ def recover(
             or generation < 1
         ):
             raise ValueError("Totals/generation mismatch")
-        model = {
+        model: dict[str, Any] = {
             "schema_version": 1,
             "id": purchase_id,
             "plan_id": plan,
@@ -880,45 +873,55 @@ def recover(
         raise CliError(
             "Incomplete or inconsistent purchase memo; original order evidence required"
         ) from exc
+    return model, data, original, covered, generation
 
-    def units_for(tx: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = tx.get("subtransactions")
-        if rows:
-            result = []
-            for row in rows:
-                if not row.get("deleted"):
-                    result.extend(
-                        memos.parse_row(
-                            row.get("memo") or "",
-                            row["amount"],
-                            row["category_id"],
-                            decimal_digits=model["decimal_digits"],
-                        )
+
+def _extract_recovered_units(tx: dict[str, Any], *, decimal_digits: int) -> list[dict[str, Any]]:
+    rows = tx.get("subtransactions")
+    if rows:
+        result = []
+        for row in rows:
+            if not row.get("deleted"):
+                result.extend(
+                    memos.parse_row(
+                        row.get("memo") or "",
+                        row["amount"],
+                        row["category_id"],
+                        decimal_digits=decimal_digits,
                     )
-            return result
-        return memos.parse_items(
-            tx.get("memo") or "",
-            tx["amount"],
-            tx["category_id"],
-            decimal_digits=model["decimal_digits"],
-        )
-
-    def add(units: list[dict[str, Any]]) -> list[str]:
-        keys = []
-        for unit in units:
-            if unit["id"] in model["units"]:
-                raise CliError(
-                    "Duplicate item coverage/generations in recovery; no automatic deletion"
                 )
-            model["units"][unit["id"]] = unit
-            keys.append(unit["id"])
-        return keys
+        return result
+    return memos.parse_items(
+        tx.get("memo") or "",
+        tx["amount"],
+        tx["category_id"],
+        decimal_digits=decimal_digits,
+    )
 
-    require_actual(pending, transaction_id, model)
-    outstanding = add(units_for(pending))
+
+def _register_recovered_units(model: dict[str, Any], units: list[dict[str, Any]]) -> list[str]:
+    keys = []
+    for unit in units:
+        if unit["id"] in model["units"]:
+            raise CliError("Duplicate item coverage/generations in recovery; no automatic deletion")
+        model["units"][unit["id"]] = unit
+        keys.append(unit["id"])
+    return keys
+
+
+def _collect_related_recovery_charges(
+    client: YnabClient,
+    model: dict[str, Any],
+    data: dict[str, str],
+    *,
+    pending_id: str,
+    since: str | None,
+    until: str | None,
+) -> list[dict[str, Any]]:
+    purchase_id = model["id"]
     actuals = []
     for tx in scoped_transactions(client, model, since=since, until=until):
-        if tx["id"] == transaction_id or "Purchase: " + purchase_id not in (tx.get("memo") or ""):
+        if tx["id"] == pending_id or "Purchase: " + purchase_id not in (tx.get("memo") or ""):
             continue
         if not posted(tx) or tx.get("payee_id") != model["payee_id"]:
             raise CliError(
@@ -931,17 +934,23 @@ def recover(
             for key in ("Purchase", "Merchant", "Order", "Ordered", "Currency", "Original")
         ):
             raise CliError("Related charge order identity/context is inconsistent")
-        units = units_for(tx)
+        units = _extract_recovered_units(tx, decimal_digits=model["decimal_digits"])
         if sum(u["amount"] for u in units) != -tx["amount"]:
             raise CliError("Actual recovery charge does not conserve item amounts")
         actuals.append(
             {
                 "id": tx["id"],
-                "units": add(units),
+                "units": _register_recovered_units(model, units),
                 "snapshot": tx,
                 "evidence": "Current posted record; order attribution must be approved at adoption",
             }
         )
+    return actuals
+
+
+def _verify_recovered_item_consistency(
+    model: dict[str, Any], actuals: list[dict[str, Any]], *, original: int, covered: int
+) -> None:
     if (
         sum(u["amount"] for u in model["units"].values()) != original
         or sum(model["units"][k]["amount"] for a in actuals for k in a["units"]) != covered
@@ -966,6 +975,33 @@ def recover(
         positions = sorted(u["position"] for u in item_units)
         if positions != list(range(1, len(positions) + 1)):
             raise CliError("Recovered quantity history is incomplete; order evidence required")
+
+
+def recover(
+    client: YnabClient,
+    store: StateStore,
+    transaction_id: str,
+    account_reference: str,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict[str, Any]:
+    """Reconstruct readable current records; never infer ownership or approval."""
+    plan = _selected_plan(store)
+    account, currency = context(client, plan, account_reference)
+    pending = client.get_transaction(plan, transaction_id)
+    deletion.require_eligible(pending, transaction_id, account["id"], allow_protected=True)
+    model, data, original, covered, generation = _reconstruct_model_from_estimate(
+        pending, plan=plan, account=account, currency=currency
+    )
+    require_actual(pending, transaction_id, model)
+    outstanding = _register_recovered_units(
+        model, _extract_recovered_units(pending, decimal_digits=model["decimal_digits"])
+    )
+    actuals = _collect_related_recovery_charges(
+        client, model, data, pending_id=transaction_id, since=since, until=until
+    )
+    _verify_recovered_item_consistency(model, actuals, original=original, covered=covered)
     return {
         "model": model,
         "remaining": outstanding,

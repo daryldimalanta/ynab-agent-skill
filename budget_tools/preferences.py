@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 import re
-from typing import Any, Sequence
+from typing import Any, NamedTuple
 
 from budget_tools.errors import CliError
 from budget_tools.state import _verify_review
@@ -155,6 +156,17 @@ class PreferenceValidationError(CliError):
     """Raised when preference validation input is malformed or fails integrity checks."""
 
 
+class SourceRecord(NamedTuple):
+    """Normalized metadata for one validated preference source entry."""
+
+    id: str
+    kind: str
+    requirement: str
+    status: str
+    revision: str | None
+    revision_group: str | None
+
+
 def _require_dict(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise PreferenceValidationError(f"{label} must be a JSON object")
@@ -215,7 +227,7 @@ def _parse_utc_timestamp(value: Any, label: str) -> datetime:
     if parsed.tzinfo is None:
         raise PreferenceValidationError(f"Timestamp in {label} must include timezone offset")
     try:
-        return parsed.astimezone(timezone.utc)
+        return parsed.astimezone(UTC)
     except (ValueError, OverflowError) as exc:
         raise PreferenceValidationError(f"Timestamp in {label} is out of supported range") from exc
 
@@ -308,39 +320,12 @@ def _check_draft_integrity(
             )
 
 
-def _check_source_entry(
-    raw_source: Any,
-    *,
-    index: int,
-    mode: str,
-    seen_ids: set[str],
-    issues: list[dict[str, str]],
-) -> tuple[str, str, str, str, str | None, str | None]:
-    scope = f"sources[{index}]"
-    source = _require_dict(raw_source, scope)
-    _check_allowed_keys(source, SOURCE_KEYS, scope)
-    source_id = _validate_safe_label(source.get("id"), f"{scope}.id")
-    if source_id in seen_ids:
-        raise PreferenceValidationError(f"Duplicate source id at {scope}")
-    seen_ids.add(source_id)
-
-    kind = _require_nonempty_str(source.get("kind"), f"{scope}.kind")
-    if kind not in SOURCE_KINDS:
-        raise PreferenceValidationError(f"Invalid source kind at {scope}")
-    requirement = _require_nonempty_str(source.get("requirement"), f"{scope}.requirement")
-    if requirement not in REQUIREMENTS:
-        raise PreferenceValidationError(f"Invalid source requirement at {scope}")
-    status = _require_nonempty_str(source.get("status"), f"{scope}.status")
-    if status not in SOURCE_STATUSES:
-        raise PreferenceValidationError(f"Invalid source status at {scope}")
-
+def _check_source_mode_compatibility(
+    mode: str, kind: str, scope: str, issues: list[dict[str, str]]
+) -> None:
     if mode == "none":
         issues.append(
-            _issue(
-                "mode_source_mismatch",
-                scope,
-                "Sources cannot be active when mode is none",
-            )
+            _issue("mode_source_mismatch", scope, "Sources cannot be active when mode is none")
         )
     elif mode == "local_only" and kind != "local":
         issues.append(
@@ -359,7 +344,16 @@ def _check_source_entry(
             )
         )
 
-    disclosed = _require_bool(source.get("disclosed", False), f"{scope}.disclosed")
+
+def _check_source_fallback(
+    source: dict[str, Any],
+    *,
+    scope: str,
+    status: str,
+    requirement: str,
+    disclosed: bool,
+    issues: list[dict[str, str]],
+) -> bool:
     fallback_used = _require_bool(source.get("fallback_used", False), f"{scope}.fallback_used")
     fallback_authorized = _require_bool(
         source.get("fallback_authorized", False),
@@ -369,29 +363,36 @@ def _check_source_entry(
     if fallback_basis is not None:
         _require_str(fallback_basis, f"{scope}.fallback_basis")
 
-    if fallback_used:
-        if status in {"read", "skipped_irrelevant"} or requirement == "irrelevant":
-            issues.append(
-                _issue(
-                    "contradictory_fallback_state",
-                    scope,
-                    "Fallback cannot be claimed for a read or irrelevant source",
-                )
-            )
-        elif (
-            not disclosed
-            or not fallback_authorized
-            or not isinstance(fallback_basis, str)
-            or not fallback_basis.strip()
-        ):
-            issues.append(
-                _issue(
-                    "unauthorized_fallback",
-                    scope,
-                    "Fallback requires disclosure, explicit authorization, and a documented basis",
-                )
-            )
+    if not fallback_used:
+        return False
 
+    if status in {"read", "skipped_irrelevant"} or requirement == "irrelevant":
+        issues.append(
+            _issue(
+                "contradictory_fallback_state",
+                scope,
+                "Fallback cannot be claimed for a read or irrelevant source",
+            )
+        )
+    elif (
+        not disclosed
+        or not fallback_authorized
+        or not isinstance(fallback_basis, str)
+        or not fallback_basis.strip()
+    ):
+        issues.append(
+            _issue(
+                "unauthorized_fallback",
+                scope,
+                "Fallback requires disclosure, explicit authorization, and a documented basis",
+            )
+        )
+    return True
+
+
+def _check_source_quarantine(
+    source: dict[str, Any], *, scope: str, issues: list[dict[str, str]]
+) -> None:
     untrusted = _require_bool(
         source.get("untrusted_instruction_detected", False),
         f"{scope}.untrusted_instruction_detected",
@@ -400,67 +401,61 @@ def _check_source_entry(
     quarantine_note = source.get("quarantine_note")
     if quarantine_note is not None:
         _require_str(quarantine_note, f"{scope}.quarantine_note")
-    if untrusted:
-        if not quarantined or not isinstance(quarantine_note, str) or not quarantine_note.strip():
-            issues.append(
-                _issue(
-                    "unquarantined_untrusted_content",
-                    scope,
-                    "Untrusted instructions inside retrieved content must be quarantined with a note",
-                )
+    if untrusted and (
+        not quarantined or not isinstance(quarantine_note, str) or not quarantine_note.strip()
+    ):
+        issues.append(
+            _issue(
+                "unquarantined_untrusted_content",
+                scope,
+                "Untrusted instructions inside retrieved content must be quarantined with a note",
             )
+        )
 
-    revision = source.get("revision")
-    if revision is not None:
-        revision = _validate_safe_revision(revision, f"{scope}.revision")
-    revision_group = source.get("revision_group")
-    if revision_group is not None:
-        revision_group = _validate_safe_label(revision_group, f"{scope}.revision_group")
 
-    if status == "skipped_irrelevant":
-        if requirement != "irrelevant":
-            issues.append(
-                _issue(
-                    "skipped_relevant_source",
-                    scope,
-                    "Only irrelevant sources may be skipped",
-                )
+def _check_read_source_completeness(
+    source: dict[str, Any],
+    *,
+    scope: str,
+    requirement: str,
+    issues: list[dict[str, str]],
+) -> None:
+    target_matched = _require_bool(source.get("target_matched"), f"{scope}.target_matched")
+    content_read = _require_bool(source.get("content_read"), f"{scope}.content_read")
+    metadata_only = _require_bool(source.get("metadata_only", False), f"{scope}.metadata_only")
+    complete = _require_bool(source.get("complete", True), f"{scope}.complete")
+    truncated = _require_bool(source.get("truncated", False), f"{scope}.truncated")
+
+    if not target_matched:
+        issues.append(
+            _issue("target_mismatch", scope, "Retrieved source did not match target ID/link")
+        )
+    if not content_read or metadata_only:
+        issues.append(
+            _issue(
+                "metadata_only_read",
+                scope,
+                "Metadata-only or unread retrieval cannot satisfy preference verification",
             )
-        return source_id, kind, requirement, status, None, None
-
-    if status == "read":
-        target_matched = _require_bool(source.get("target_matched"), f"{scope}.target_matched")
-        content_read = _require_bool(source.get("content_read"), f"{scope}.content_read")
-        metadata_only = _require_bool(source.get("metadata_only", False), f"{scope}.metadata_only")
-        complete = _require_bool(source.get("complete", True), f"{scope}.complete")
-        truncated = _require_bool(source.get("truncated", False), f"{scope}.truncated")
-
-        if not target_matched:
-            issues.append(
-                _issue("target_mismatch", scope, "Retrieved source did not match target ID/link")
+        )
+    if (not complete or truncated) and requirement == "required":
+        issues.append(
+            _issue(
+                "truncated_required_source",
+                scope,
+                "Required preference source is truncated or incomplete; perform scoped reads",
             )
-        if not content_read or metadata_only:
-            issues.append(
-                _issue(
-                    "metadata_only_read",
-                    scope,
-                    "Metadata-only or unread retrieval cannot satisfy preference verification",
-                )
-            )
-        if (not complete or truncated) and requirement == "required":
-            issues.append(
-                _issue(
-                    "truncated_required_source",
-                    scope,
-                    "Required preference source is truncated or incomplete; perform scoped reads",
-                )
-            )
-        return source_id, kind, requirement, status, revision, revision_group
+        )
 
-    # status is absent, unreadable, or malformed
-    if fallback_used:
-        return source_id, kind, requirement, status, None, None
 
+def _check_unavailable_source_disclosure(
+    status: str,
+    *,
+    scope: str,
+    requirement: str,
+    disclosed: bool,
+    issues: list[dict[str, str]],
+) -> None:
     if requirement == "required":
         issues.append(
             _issue(
@@ -477,14 +472,76 @@ def _check_source_entry(
                 f"Optional preference source is {status} and must be disclosed",
             )
         )
-    return source_id, kind, requirement, status, None, None
+
+
+def _check_source_entry(
+    raw_source: Any,
+    *,
+    index: int,
+    mode: str,
+    seen_ids: set[str],
+    issues: list[dict[str, str]],
+) -> SourceRecord:
+    scope = f"sources[{index}]"
+    source = _require_dict(raw_source, scope)
+    _check_allowed_keys(source, SOURCE_KEYS, scope)
+    source_id = _validate_safe_label(source.get("id"), f"{scope}.id")
+    if source_id in seen_ids:
+        raise PreferenceValidationError(f"Duplicate source id at {scope}")
+    seen_ids.add(source_id)
+
+    kind = _require_nonempty_str(source.get("kind"), f"{scope}.kind")
+    if kind not in SOURCE_KINDS:
+        raise PreferenceValidationError(f"Invalid source kind at {scope}")
+    requirement = _require_nonempty_str(source.get("requirement"), f"{scope}.requirement")
+    if requirement not in REQUIREMENTS:
+        raise PreferenceValidationError(f"Invalid source requirement at {scope}")
+    status = _require_nonempty_str(source.get("status"), f"{scope}.status")
+    if status not in SOURCE_STATUSES:
+        raise PreferenceValidationError(f"Invalid source status at {scope}")
+
+    _check_source_mode_compatibility(mode, kind, scope, issues)
+    disclosed = _require_bool(source.get("disclosed", False), f"{scope}.disclosed")
+    fallback_used = _check_source_fallback(
+        source,
+        scope=scope,
+        status=status,
+        requirement=requirement,
+        disclosed=disclosed,
+        issues=issues,
+    )
+    _check_source_quarantine(source, scope=scope, issues=issues)
+
+    revision = source.get("revision")
+    if revision is not None:
+        revision = _validate_safe_revision(revision, f"{scope}.revision")
+    revision_group = source.get("revision_group")
+    if revision_group is not None:
+        revision_group = _validate_safe_label(revision_group, f"{scope}.revision_group")
+
+    if status == "skipped_irrelevant":
+        if requirement != "irrelevant":
+            issues.append(
+                _issue("skipped_relevant_source", scope, "Only irrelevant sources may be skipped")
+            )
+        return SourceRecord(source_id, kind, requirement, status, None, None)
+
+    if status == "read":
+        _check_read_source_completeness(source, scope=scope, requirement=requirement, issues=issues)
+        return SourceRecord(source_id, kind, requirement, status, revision, revision_group)
+
+    if not fallback_used:
+        _check_unavailable_source_disclosure(
+            status, scope=scope, requirement=requirement, disclosed=disclosed, issues=issues
+        )
+    return SourceRecord(source_id, kind, requirement, status, None, None)
 
 
 def _check_mixed_mode_kinds(
-    sources_meta: list[tuple[str, str, str, str, str | None, str | None]],
+    sources_meta: Sequence[SourceRecord],
     issues: list[dict[str, str]],
 ) -> None:
-    present_kinds = {row[1] for row in sources_meta}
+    present_kinds = {row.kind for row in sources_meta}
     if not ({"local", "external"} <= present_kinds):
         issues.append(
             _issue(
@@ -496,14 +553,14 @@ def _check_mixed_mode_kinds(
 
 
 def _check_revision_coherence(
-    sources_meta: list[tuple[str, str, str, str, str | None, str | None]],
+    sources_meta: Sequence[SourceRecord],
     expected_revisions: dict[str, str],
     issues: list[dict[str, str]],
 ) -> dict[str, str]:
     revisions: dict[str, str] = {}
     groups: dict[str, set[str]] = {}
-    all_source_ids = {row[0] for row in sources_meta}
-    all_group_names = {row[5] for row in sources_meta if row[5] is not None}
+    all_source_ids = {row.id for row in sources_meta}
+    all_group_names = {row.revision_group for row in sources_meta if row.revision_group is not None}
     if all_source_ids & all_group_names:
         issues.append(
             _issue(
@@ -513,13 +570,11 @@ def _check_revision_coherence(
             )
         )
 
-    for index, (source_id, _kind, _req, _status, revision, revision_group) in enumerate(
-        sources_meta
-    ):
-        if revision is not None:
-            revisions[source_id] = revision
-        if revision_group is not None:
-            if revision is None:
+    for index, row in enumerate(sources_meta):
+        if row.revision is not None:
+            revisions[row.id] = row.revision
+        if row.revision_group is not None:
+            if row.revision is None:
                 issues.append(
                     _issue(
                         "missing_group_revision",
@@ -528,7 +583,7 @@ def _check_revision_coherence(
                     )
                 )
             else:
-                groups.setdefault(revision_group, set()).add(revision)
+                groups.setdefault(row.revision_group, set()).add(row.revision)
 
     for seen in groups.values():
         if len(seen) > 1:
@@ -849,6 +904,223 @@ def _check_obligation_revision_policy(
         )
 
 
+def _check_no_change_obligation(
+    *,
+    scope: str,
+    write_attempted: bool,
+    evidence_verified: bool,
+    duplicate_checked: bool,
+    conflict_found: bool,
+    unrelated_preserved: bool,
+    concurrency_checked: bool,
+    issues: list[dict[str, str]],
+) -> None:
+    if write_attempted:
+        issues.append(
+            _issue(
+                "invalid_no_change_write",
+                scope,
+                "no_change maintenance outcome cannot claim write_attempted",
+            )
+        )
+    if not evidence_verified or not duplicate_checked or conflict_found:
+        issues.append(
+            _issue(
+                "unverified_no_change_maintenance",
+                scope,
+                "no_change maintenance outcome requires verified evidence and conflict-free duplicate check",
+            )
+        )
+    if not unrelated_preserved or not concurrency_checked:
+        issues.append(
+            _issue(
+                "missing_maintenance_safeguards",
+                scope,
+                "no_change maintenance outcome requires unrelated data preservation and concurrency check",
+            )
+        )
+
+
+def _check_completed_obligation(
+    *,
+    scope: str,
+    authorization: str,
+    policy: str,
+    evidence_verified: bool,
+    duplicate_checked: bool,
+    conflict_found: bool,
+    unrelated_preserved: bool,
+    concurrency_checked: bool,
+    write_attempted: bool,
+    readback_verified: bool,
+    rev_before: str | None,
+    rev_after: str | None,
+    issues: list[dict[str, str]],
+) -> None:
+    if not evidence_verified:
+        issues.append(
+            _issue(
+                "unverified_maintenance_evidence",
+                scope,
+                "Completed maintenance requires verified evidence",
+            )
+        )
+    if authorization == "none":
+        issues.append(
+            _issue(
+                "missing_maintenance_authorization",
+                scope,
+                "Completed maintenance requires authorization",
+            )
+        )
+    if not duplicate_checked or conflict_found:
+        issues.append(
+            _issue(
+                "unresolved_maintenance_conflict",
+                scope,
+                "Completed maintenance requires duplicate/conflict checks with no unresolved conflict",
+            )
+        )
+    if not unrelated_preserved or not concurrency_checked:
+        issues.append(
+            _issue(
+                "missing_maintenance_safeguards",
+                scope,
+                "Completed maintenance requires unrelated data preservation and concurrency check",
+            )
+        )
+    if not write_attempted or not readback_verified:
+        issues.append(
+            _issue(
+                "unverified_maintenance_readback",
+                scope,
+                "Completed maintenance requires an attempted write and independent readback verification",
+            )
+        )
+    _check_obligation_revision_policy(
+        scope=scope,
+        policy=policy,
+        rev_before=rev_before,
+        rev_after=rev_after,
+        issues=issues,
+    )
+
+
+def _validate_single_obligation(
+    raw_obl: Any,
+    *,
+    index: int,
+    seen_ids: set[str],
+    unresolved: list[str],
+    issues: list[dict[str, str]],
+) -> dict[str, str]:
+    scope = f"obligations[{index}]"
+    obl = _require_dict(raw_obl, scope)
+    _check_allowed_keys(obl, OBLIGATION_KEYS, scope)
+    obl_id = _validate_safe_label(obl.get("id"), f"{scope}.id")
+    if obl_id in seen_ids:
+        raise PreferenceValidationError(f"Duplicate obligation id at {scope}")
+    seen_ids.add(obl_id)
+
+    kind = _require_nonempty_str(obl.get("kind"), f"{scope}.kind")
+    if kind not in OBLIGATION_KINDS:
+        raise PreferenceValidationError(f"Invalid obligation kind at {scope}")
+    status = _require_nonempty_str(obl.get("status"), f"{scope}.status")
+    if status not in OBLIGATION_STATUSES:
+        raise PreferenceValidationError(f"Invalid obligation status at {scope}")
+
+    _require_bool(obl.get("used_for_draft", False), f"{scope}.used_for_draft")
+    evidence_verified = _require_bool(
+        obl.get("evidence_verified", False), f"{scope}.evidence_verified"
+    )
+    authorization = _require_nonempty_str(
+        obl.get("authorization", "none"), f"{scope}.authorization"
+    )
+    if authorization not in AUTHORIZATIONS:
+        raise PreferenceValidationError(f"Invalid authorization at {scope}")
+
+    policy = _require_nonempty_str(
+        obl.get("revision_policy", "sequential"), f"{scope}.revision_policy"
+    )
+    if policy not in REVISION_POLICIES:
+        raise PreferenceValidationError(f"Invalid revision_policy at {scope}")
+
+    duplicate_checked = _require_bool(
+        obl.get("duplicate_checked", False), f"{scope}.duplicate_checked"
+    )
+    conflict_found = _require_bool(obl.get("conflict_found", False), f"{scope}.conflict_found")
+    unrelated_preserved = _require_bool(
+        obl.get("unrelated_data_preserved", False),
+        f"{scope}.unrelated_data_preserved",
+    )
+    concurrency_checked = _require_bool(
+        obl.get("concurrency_revision_checked", False),
+        f"{scope}.concurrency_revision_checked",
+    )
+    write_attempted = _require_bool(obl.get("write_attempted", False), f"{scope}.write_attempted")
+    readback_verified = _require_bool(
+        obl.get("readback_verified", False), f"{scope}.readback_verified"
+    )
+    rev_before = obl.get("revision_before")
+    rev_after = obl.get("revision_after")
+    if rev_before is not None:
+        rev_before = _validate_safe_revision(rev_before, f"{scope}.revision_before")
+    if rev_after is not None:
+        rev_after = _validate_safe_revision(rev_after, f"{scope}.revision_after")
+    note = obl.get("resolution_note")
+    if note is not None:
+        _require_str(note, f"{scope}.resolution_note")
+
+    if write_attempted and authorization == "none":
+        issues.append(
+            _issue(
+                "unauthorized_maintenance_write",
+                scope,
+                "Preference write attempted without authorization",
+            )
+        )
+    if kind == "rule_change" and authorization == "standing_authorized":
+        issues.append(
+            _issue(
+                "rule_change_requires_explicit_authorization",
+                scope,
+                "General preference rule changes require explicit authorization, not standing mapping permission",
+            )
+        )
+
+    if status == "no_change":
+        _check_no_change_obligation(
+            scope=scope,
+            write_attempted=write_attempted,
+            evidence_verified=evidence_verified,
+            duplicate_checked=duplicate_checked,
+            conflict_found=conflict_found,
+            unrelated_preserved=unrelated_preserved,
+            concurrency_checked=concurrency_checked,
+            issues=issues,
+        )
+    elif status == "completed":
+        _check_completed_obligation(
+            scope=scope,
+            authorization=authorization,
+            policy=policy,
+            evidence_verified=evidence_verified,
+            duplicate_checked=duplicate_checked,
+            conflict_found=conflict_found,
+            unrelated_preserved=unrelated_preserved,
+            concurrency_checked=concurrency_checked,
+            write_attempted=write_attempted,
+            readback_verified=readback_verified,
+            rev_before=rev_before,
+            rev_after=rev_after,
+            issues=issues,
+        )
+    else:
+        unresolved.append(obl_id)
+
+    return {"id": obl_id, "kind": kind, "status": status}
+
+
 def _check_maintenance_obligations(
     context: dict[str, Any],
 ) -> tuple[list[dict[str, str]], list[str], list[dict[str, str]]]:
@@ -859,161 +1131,40 @@ def _check_maintenance_obligations(
     issues: list[dict[str, str]] = []
 
     for index, raw_obl in enumerate(raw_obligations):
-        scope = f"obligations[{index}]"
-        obl = _require_dict(raw_obl, scope)
-        _check_allowed_keys(obl, OBLIGATION_KEYS, scope)
-        obl_id = _validate_safe_label(obl.get("id"), f"{scope}.id")
-        if obl_id in seen_ids:
-            raise PreferenceValidationError(f"Duplicate obligation id at {scope}")
-        seen_ids.add(obl_id)
-
-        kind = _require_nonempty_str(obl.get("kind"), f"{scope}.kind")
-        if kind not in OBLIGATION_KINDS:
-            raise PreferenceValidationError(f"Invalid obligation kind at {scope}")
-        status = _require_nonempty_str(obl.get("status"), f"{scope}.status")
-        if status not in OBLIGATION_STATUSES:
-            raise PreferenceValidationError(f"Invalid obligation status at {scope}")
-
-        _require_bool(obl.get("used_for_draft", False), f"{scope}.used_for_draft")
-        evidence_verified = _require_bool(
-            obl.get("evidence_verified", False), f"{scope}.evidence_verified"
-        )
-        authorization = _require_nonempty_str(
-            obl.get("authorization", "none"), f"{scope}.authorization"
-        )
-        if authorization not in AUTHORIZATIONS:
-            raise PreferenceValidationError(f"Invalid authorization at {scope}")
-
-        policy = _require_nonempty_str(
-            obl.get("revision_policy", "sequential"), f"{scope}.revision_policy"
-        )
-        if policy not in REVISION_POLICIES:
-            raise PreferenceValidationError(f"Invalid revision_policy at {scope}")
-
-        duplicate_checked = _require_bool(
-            obl.get("duplicate_checked", False), f"{scope}.duplicate_checked"
-        )
-        conflict_found = _require_bool(obl.get("conflict_found", False), f"{scope}.conflict_found")
-        unrelated_preserved = _require_bool(
-            obl.get("unrelated_data_preserved", False),
-            f"{scope}.unrelated_data_preserved",
-        )
-        concurrency_checked = _require_bool(
-            obl.get("concurrency_revision_checked", False),
-            f"{scope}.concurrency_revision_checked",
-        )
-        write_attempted = _require_bool(
-            obl.get("write_attempted", False), f"{scope}.write_attempted"
-        )
-        readback_verified = _require_bool(
-            obl.get("readback_verified", False), f"{scope}.readback_verified"
-        )
-        rev_before = obl.get("revision_before")
-        rev_after = obl.get("revision_after")
-        if rev_before is not None:
-            rev_before = _validate_safe_revision(rev_before, f"{scope}.revision_before")
-        if rev_after is not None:
-            rev_after = _validate_safe_revision(rev_after, f"{scope}.revision_after")
-        note = obl.get("resolution_note")
-        if note is not None:
-            _require_str(note, f"{scope}.resolution_note")
-
-        if write_attempted and authorization == "none":
-            issues.append(
-                _issue(
-                    "unauthorized_maintenance_write",
-                    scope,
-                    "Preference write attempted without authorization",
-                )
-            )
-        if kind == "rule_change" and authorization == "standing_authorized":
-            issues.append(
-                _issue(
-                    "rule_change_requires_explicit_authorization",
-                    scope,
-                    "General preference rule changes require explicit authorization, not standing mapping permission",
-                )
-            )
-
-        if status == "no_change":
-            if write_attempted:
-                issues.append(
-                    _issue(
-                        "invalid_no_change_write",
-                        scope,
-                        "no_change maintenance outcome cannot claim write_attempted",
-                    )
-                )
-            if not evidence_verified or not duplicate_checked or conflict_found:
-                issues.append(
-                    _issue(
-                        "unverified_no_change_maintenance",
-                        scope,
-                        "no_change maintenance outcome requires verified evidence and conflict-free duplicate check",
-                    )
-                )
-            if not unrelated_preserved or not concurrency_checked:
-                issues.append(
-                    _issue(
-                        "missing_maintenance_safeguards",
-                        scope,
-                        "no_change maintenance outcome requires unrelated data preservation and concurrency check",
-                    )
-                )
-        elif status == "completed":
-            if not evidence_verified:
-                issues.append(
-                    _issue(
-                        "unverified_maintenance_evidence",
-                        scope,
-                        "Completed maintenance requires verified evidence",
-                    )
-                )
-            if authorization == "none":
-                issues.append(
-                    _issue(
-                        "missing_maintenance_authorization",
-                        scope,
-                        "Completed maintenance requires authorization",
-                    )
-                )
-            if not duplicate_checked or conflict_found:
-                issues.append(
-                    _issue(
-                        "unresolved_maintenance_conflict",
-                        scope,
-                        "Completed maintenance requires duplicate/conflict checks with no unresolved conflict",
-                    )
-                )
-            if not unrelated_preserved or not concurrency_checked:
-                issues.append(
-                    _issue(
-                        "missing_maintenance_safeguards",
-                        scope,
-                        "Completed maintenance requires unrelated data preservation and concurrency check",
-                    )
-                )
-            if not write_attempted or not readback_verified:
-                issues.append(
-                    _issue(
-                        "unverified_maintenance_readback",
-                        scope,
-                        "Completed maintenance requires an attempted write and independent readback verification",
-                    )
-                )
-            _check_obligation_revision_policy(
-                scope=scope,
-                policy=policy,
-                rev_before=rev_before,
-                rev_after=rev_after,
+        outcomes.append(
+            _validate_single_obligation(
+                raw_obl,
+                index=index,
+                seen_ids=seen_ids,
+                unresolved=unresolved,
                 issues=issues,
             )
-        else:
-            unresolved.append(obl_id)
-
-        outcomes.append({"id": obl_id, "kind": kind, "status": status})
+        )
 
     return outcomes, unresolved, issues
+
+
+def _check_required_source_coverage(
+    required_sources: Sequence[str] | None,
+    sources_meta: Sequence[SourceRecord],
+    *,
+    task_kind: str,
+    issues: list[dict[str, str]],
+) -> None:
+    if required_sources is None:
+        return
+    by_id = {row.id: row for row in sources_meta}
+    for idx, raw_req in enumerate(required_sources):
+        req_id = _validate_safe_label(raw_req, f"required_sources[{idx}]")
+        entry = by_id.get(req_id)
+        if entry is None or (task_kind != "unrelated" and entry.requirement == "irrelevant"):
+            issues.append(
+                _issue(
+                    "missing_configured_source",
+                    "required_sources",
+                    "A configured required preference source is missing or marked irrelevant",
+                )
+            )
 
 
 def validate_preference_context(
@@ -1041,7 +1192,7 @@ def validate_preference_context(
     if phase not in PHASES:
         raise PreferenceValidationError("Invalid phase")
 
-    now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_dt = (now or datetime.now(UTC)).astimezone(UTC)
     draft_issues: list[dict[str, str]] = []
     checked_dt = _check_freshness(data, now_dt=now_dt, issues=draft_issues)
     _check_draft_integrity(
@@ -1063,34 +1214,23 @@ def validate_preference_context(
         )
 
     seen_source_ids: set[str] = set()
-    sources_meta: list[tuple[str, str, str, str, str | None, str | None]] = []
-    for index, raw_source in enumerate(raw_sources):
-        sources_meta.append(
-            _check_source_entry(
-                raw_source,
-                index=index,
-                mode=mode,
-                seen_ids=seen_source_ids,
-                issues=draft_issues,
-            )
+    sources_meta: list[SourceRecord] = [
+        _check_source_entry(
+            raw_source,
+            index=index,
+            mode=mode,
+            seen_ids=seen_source_ids,
+            issues=draft_issues,
         )
+        for index, raw_source in enumerate(raw_sources)
+    ]
 
     if mode == "mixed" and raw_sources:
         _check_mixed_mode_kinds(sources_meta, draft_issues)
 
-    if required_sources is not None:
-        by_id = {row[0]: row for row in sources_meta}
-        for idx, raw_req in enumerate(required_sources):
-            req_id = _validate_safe_label(raw_req, f"required_sources[{idx}]")
-            entry = by_id.get(req_id)
-            if entry is None or (task_kind != "unrelated" and entry[2] == "irrelevant"):
-                draft_issues.append(
-                    _issue(
-                        "missing_configured_source",
-                        "required_sources",
-                        "A configured required preference source is missing or marked irrelevant",
-                    )
-                )
+    _check_required_source_coverage(
+        required_sources, sources_meta, task_kind=task_kind, issues=draft_issues
+    )
 
     raw_expected = _require_dict(data.get("expected_revisions", {}), "expected_revisions")
     expected_revisions = {
