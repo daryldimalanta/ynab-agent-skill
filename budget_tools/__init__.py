@@ -3,4 +3,4 @@
 
 """Local, token-safe helpers for the YNAB public API."""
 
-__version__ = "0.13.2"
+__version__ = "0.13.3"

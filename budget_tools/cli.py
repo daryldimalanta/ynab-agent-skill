@@ -828,7 +828,10 @@ def _add_preferences_parser(commands: argparse._SubParsersAction[argparse.Argume
         required=True,
         help="Path to a private mode-600 preference context JSON file",
     )
-    prefs_validate.add_argument("--draft-id", help="Optional sealed draft ID to inspect read-only")
+    prefs_validate.add_argument(
+        "--draft-id",
+        help="Optional sealed draft ID to inspect read-only (omit when unused; empty or malformed IDs are rejected)",
+    )
     prefs_validate.add_argument(
         "--require-maintenance-resolved",
         action="store_true",
