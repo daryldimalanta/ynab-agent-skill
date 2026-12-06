@@ -20,6 +20,7 @@
 *.sqlite*
 *.db
 *.json
+!/tools/mutation_inventory.json
 build/
 dist/
 *.egg-info/

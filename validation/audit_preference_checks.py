@@ -243,6 +243,13 @@ def main() -> None:
             lambda draft: (draft.get("workflow"), draft.get("operation")),
             SAFETY + "test_low02_malformed_workflow_and_operation_rejected_cleanly",
         ),
+        (
+            "allow_malformed_draft_without_alignment",
+            preferences,
+            "_validate_draft_shape_fields",
+            lambda draft: (None, "update"),
+            SAFETY + "test_draft_shape_validation_runs_without_alignment",
+        ),
     ]
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))

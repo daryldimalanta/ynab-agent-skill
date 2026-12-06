@@ -40,6 +40,7 @@ tools/consistency.py
 tools/install_skill.py
 tools/offline_guard/sitecustomize.py
 tools/quality.py
+tools/mutation_inventory.json
 tools/source_manifest.txt
 validation/BUDGET_ACCEPTANCE_CASES.md
 validation/RECEIPT_ACCEPTANCE_CASES.md

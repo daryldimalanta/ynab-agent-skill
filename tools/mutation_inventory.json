@@ -1,0 +1,297 @@
+{
+  "validation.audit_mutation_checks": {
+    "drop_until_date": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": []
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_date_endpoints_are_inclusive_and_limit_does_not_hide_ambiguity",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_matching_honors_account_dates_exact_amount_and_sign",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_receipt_match_preview_persist_exact_categories_memos_then_approve"
+        ]
+      }
+    },
+    "lose_account_scope": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": []
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_date_endpoints_are_inclusive_and_limit_does_not_hide_ambiguity",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_matching_honors_account_dates_exact_amount_and_sign",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_receipt_match_preview_persist_exact_categories_memos_then_approve"
+        ]
+      }
+    },
+    "wrong_write_wrapper": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": []
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_automation_marker_persists_only_on_parent_memo",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_changed_parent_memo_blocks_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_explicit_alternative_memo_style_preserved",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_explicit_new_receipt_creation_uses_post_wrapper_and_exact_lines",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_fractional_tip_and_venue_memo_preserved",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_fuel_trip_context_preserved",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_fuel_unit_price_and_quantity_precision_preserved",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_internal_split_parent_does_not_hide_wrong_line_memo",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_internal_split_parent_recovery_only_sends_remaining_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_invalid_json_after_server_commit_is_uncertain_and_never_replayed",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_memo_length_boundary_preserves_full_text",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_parent_marker_counts_toward_memo_length_boundary",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_pure_refund_keeps_positive_split_amounts_and_exact_memos",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_receipt_match_preview_persist_exact_categories_memos_then_approve",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_server_split_parent_category_allows_verified_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_split_tip_memos_keep_only_allocated_amounts",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_whole_dollar_tip_memo_preserved",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_wrong_saved_line_memo_blocks_approval_even_when_totals_balance"
+        ]
+      }
+    },
+    "drop_split_memos": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": []
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_automation_marker_persists_only_on_parent_memo",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_explicit_new_receipt_creation_uses_post_wrapper_and_exact_lines",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_internal_split_parent_recovery_only_sends_remaining_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_invalid_json_after_server_commit_is_uncertain_and_never_replayed",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_parent_marker_counts_toward_memo_length_boundary",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_pure_refund_keeps_positive_split_amounts_and_exact_memos",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_receipt_match_preview_persist_exact_categories_memos_then_approve",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_server_split_parent_category_allows_verified_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_split_tip_memos_keep_only_allocated_amounts"
+        ]
+      }
+    },
+    "drop_parent_marker": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": []
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_automation_marker_persists_only_on_parent_memo",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_parent_marker_counts_toward_memo_length_boundary"
+        ]
+      }
+    },
+    "skip_expiry": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": [
+          "validation.test_receipt_workflow_requirements.WorkflowChecks.test_expired_draft_prevents_write",
+          "validation.test_post_implementation_safety.WorkflowAcceptance.test_expired_receipt_resume_does_not_write"
+        ]
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": []
+      }
+    },
+    "skip_receipt_verification": {
+      "baseline_suite": {
+        "targets": [
+          "tests.test_budget_tools",
+          "tests.test_receipts",
+          "tests.test_receipt_creation",
+          "validation.test_receipt_workflow_requirements",
+          "validation.test_post_implementation_safety",
+          "validation.test_repair_safety"
+        ],
+        "allowed_failures": [
+          "tests.test_budget_tools.CliWorkflowTests.test_mismatched_existing_split_routes_to_manual_correction",
+          "tests.test_budget_tools.CliWorkflowTests.test_receipt_split_does_not_approve_when_saved_split_differs",
+          "tests.test_budget_tools.CliWorkflowTests.test_receipt_split_does_not_approve_when_total_changes",
+          "validation.test_post_implementation_safety.WorkflowAcceptance.test_changed_payee_between_verification_and_approval_blocks_approval",
+          "validation.test_repair_safety.WorkflowRepairs.test_receipt_intervening_parent_changes_stop_approval"
+        ]
+      },
+      "added_contract_suite": {
+        "targets": [
+          "tests.test_receipt_contract_workflow"
+        ],
+        "allowed_failures": [
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_changed_parent_memo_blocks_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_existing_mismatched_split_routes_to_manual_without_rewrite",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_internal_split_parent_does_not_hide_wrong_line_memo",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_internal_split_parent_recovery_only_sends_remaining_approval",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_non_split_parent_category_still_rejected",
+          "tests.test_receipt_contract_workflow.ReceiptContractWorkflow.test_wrong_saved_line_memo_blocks_approval_even_when_totals_balance"
+        ]
+      }
+    }
+  },
+  "validation.audit_new_payee_checks": {
+    "skip_missing_name_checks": ["tests.test_new_payee.NewPayeeTests.test_new_payee_appearing_before_apply_requires_fresh_review", "tests.test_new_payee.NewPayeeTests.test_new_payee_appearing_during_429_wait_blocks_retry"],
+    "drop_new_payee_name_in_request": ["tests.test_new_payee.NewPayeeTests.test_success_creates_once_then_verifies_and_approves"],
+    "ignore_wrong_payee_name": ["tests.test_new_payee.NewPayeeTests.test_name_changed_before_approval_blocks_approval"],
+    "forget_assigned_payee_id": ["tests.test_new_payee.NewPayeeTests.test_same_name_different_id_after_ack_blocks_approval", "tests.test_new_payee.NewPayeeTests.test_identity_change_during_approval_wait_blocks_approval"]
+  },
+  "validation.audit_transaction_read_checks": {
+    "reject_suffixed_ids": ["tests.test_transaction_reads.PostedTransactionTests.test_full_id_reaches_get_unchanged"],
+    "strip_id_suffix": ["tests.test_transaction_reads.PostedTransactionTests.test_get_and_update_preserve_path_without_simulator_routing"],
+    "allow_unsafe_id_delimiters": ["tests.test_transaction_reads.PostedTransactionTests.test_unsafe_delimiters_never_reach_accepting_transport"],
+    "omit_split_lines": ["tests.test_transaction_reads.PostedTransactionTests.test_bulk_splits_preserve_exact_line_and_parent_context"],
+    "drop_parent_and_line_memos": ["tests.test_transaction_reads.PostedTransactionTests.test_bulk_splits_preserve_exact_line_and_parent_context"],
+    "lose_split_amount_signs": ["tests.test_transaction_reads.PostedTransactionTests.test_bulk_splits_preserve_exact_line_and_parent_context"],
+    "skip_posted_recurring_entries": ["tests.test_transaction_reads.PostedTransactionTests.test_bulk_uses_one_list_request_and_never_fetches_each_record"],
+    "fetch_each_parent": ["tests.test_transaction_reads.PostedTransactionTests.test_bulk_uses_one_list_request_and_never_fetches_each_record"],
+    "change_default_list_contract": ["tests.test_transaction_reads.PostedTransactionTests.test_default_list_contract_is_unchanged"],
+    "infer_date_from_id": ["tests.test_transaction_reads.PostedTransactionTests.test_default_list_contract_is_unchanged"]
+  },
+  "validation.audit_budget_planning_checks": {
+    "discard_rollover": ["tests.test_budget_planning.BudgetPlanningTests.test_read_month_uses_available_with_rollover_and_monthly_figures"],
+    "skip_stale_state_check": ["tests.test_budget_planning.BudgetPlanningTests.test_changed_budget_or_currency_requires_new_review"],
+    "skip_expiry": ["tests.test_budget_planning.BudgetPlanningTests.test_expired_draft_is_not_applied"],
+    "skip_review_seal": ["tests.test_budget_planning.BudgetPlanningTests.test_review_seal_covers_month_category_amount_and_before_state"],
+    "skip_readback_verification": ["tests.test_budget_planning.BudgetPlanningTests.test_readback_mismatch_blocks_success_and_replay"],
+    "send_different_amount": ["tests.test_budget_planning.BudgetPlanningTests.test_apply_patches_exact_month_and_absolute_amount_then_reads_back"],
+    "allow_hidden_assignment": ["tests.test_budget_planning.BudgetPlanningTests.test_hidden_internal_deleted_or_missing_groups_cannot_be_assigned"]
+  },
+  "validation.audit_purchase_checks": {
+    "discard_charge_split_context": ["tests.test_purchases.PurchaseTests.test_initial_split_real_categories_portable_context_and_private_ledger"],
+    "assume_equal_prices_unique": ["tests.test_purchases.PurchaseTests.test_equal_prices_are_ambiguous_and_delivery_not_billing_proof"],
+    "skip_card_total_conservation": ["tests.test_purchases.PurchaseTests.test_nonconserving_item_totals_rejected_before_creation"],
+    "treat_authorization_as_posted": ["tests.test_purchases.PurchaseTests.test_unposted_authorization_not_actual_even_when_approved"],
+    "allow_standalone_child_writes": ["tests.test_purchases.PurchaseTests.test_child_drafts_cannot_bypass_parent_guarded_execution"],
+    "ignore_inflight_purchase_owner": ["tests.test_purchases.PurchaseTests.test_foreign_inflight_owner_blocks_batch"],
+    "skip_purchase_readback": ["tests.test_purchases.PurchaseTests.test_bad_readback_never_reports_success"],
+    "skip_purchase_review_seal": ["tests.test_purchases.PurchaseTests.test_review_seal_protects_batch_preview"]
+  },
+  "validation.audit_single_category_checks": {
+    "force_single_category_receipt_split": ["tests.test_single_category.SingleCategoryReceiptTests.test_same_resolved_category_routes_to_regular_and_blocks_explicit_split"],
+    "force_single_category_purchase_split": ["tests.test_purchases.PurchaseTests.test_same_category_draft_payload_has_direct_category"],
+    "ignore_regular_parent_category": ["tests.test_single_category.SingleCategoryReceiptTests.test_wrong_category_or_unexpected_split_blocks_approval"],
+    "ignore_unexpected_split_rows": ["tests.test_single_category.SingleCategoryReceiptTests.test_wrong_category_or_unexpected_split_blocks_approval"],
+    "allow_obsolete_single_category_split": ["tests.test_single_category.SingleCategoryReceiptTests.test_legacy_pending_single_category_split_needs_fresh_review_but_reconcile_uses_original_payload"]
+  },
+  "validation.audit_scheduled_checks": {
+    "wrong_resource_endpoint": ["tests.test_scheduled_contract.ScheduledContractTests.test_reads_keep_split_details_and_never_fetch_each_parent"],
+    "wrong_request_wrapper": ["tests.test_scheduled_contract.ScheduledContractTests.test_exact_update_payload_preserves_every_unmodified_field"],
+    "drop_update_date": ["tests.test_scheduled_contract.ScheduledContractTests.test_flag_only_update_preserves_full_memo_category_and_recurrence"],
+    "drop_update_frequency": ["tests.test_scheduled_contract.ScheduledContractTests.test_flag_only_update_preserves_full_memo_category_and_recurrence"],
+    "drop_update_memo": ["tests.test_scheduled_contract.ScheduledContractTests.test_flag_only_update_preserves_full_memo_category_and_recurrence"],
+    "drop_update_category_id": ["tests.test_scheduled_contract.ScheduledContractTests.test_flag_only_update_preserves_full_memo_category_and_recurrence"],
+    "ignore_template_advancement": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_stale_next_date_and_material_changes_prevent_all_writes"],
+    "bypass_confirmation": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_confirmation_terms_and_expiry_precede_client_creation"],
+    "bypass_expiry": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_confirmation_terms_and_expiry_precede_client_creation"],
+    "bypass_review_seal": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_cli_tampered_seal_stops_every_request"],
+    "skip_post_wait_validation": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_429_revalidation_and_rate_capacity_wait"],
+    "wrong_signed_amount": ["tests.test_scheduled_contract.ScheduledContractTests.test_create_all_frequencies_exact_amount_and_no_posted_writes"],
+    "wrong_created_id": ["tests.test_scheduled_contract.ScheduledContractTests.test_created_id_is_progress_and_seal_stays_unchanged"],
+    "ignore_readback_mismatch": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_readback_exact_values_and_shape_are_independently_verified"],
+    "skip_deletion_visibility": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_delete_404_requires_account_visibility_and_no_replay"],
+    "replay_uncertain_creation": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_lost_create_response_never_replays_or_guesses_id"],
+    "reconcile_sends_write": ["validation.test_scheduled_safety.ScheduledSafetyTests.test_known_id_readback_failure_recovers_with_gets_only"],
+    "dispatch_schedule_to_posted_workflow": ["tests.test_scheduled_contract.ScheduledContractTests.test_exact_update_payload_preserves_every_unmodified_field"]
+  },
+  "validation.audit_category_creation_checks": {
+    "substitute_wrong_parent_id": ["tests.test_category_creation.CategoryCreationContractTests.test_happy_path_cli_preserves_spelling_and_separates_seal_from_result_id"],
+    "skip_duplicate_check": ["tests.test_category_creation.CategoryCreationContractTests.test_duplicate_collision_tombstone_and_cross_group_rules"],
+    "skip_post_wait_revalidation": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_stale_state_and_429_wait_revalidation_stop_writes"],
+    "bypass_confirmation": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_confirmation_terms_expiry_and_cross_workflow_guards_precede_client"],
+    "bypass_expiry": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_confirmation_terms_expiry_and_cross_workflow_guards_precede_client"],
+    "bypass_review_seal": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_cli_tampered_seal_stops_every_request"],
+    "trust_post_without_readback": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_readback_mismatches_block_verification_and_never_replay"],
+    "replay_uncertain_write": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_definitive_rejections_vs_uncertain_outcomes_and_crash_boundaries"],
+    "skip_durable_destination_block": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_durable_destination_block_after_dropped_commit_and_empty_preflight"],
+    "dispatch_verified_draft_twice": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_known_id_failed_readback_and_unknown_id_reconcile"],
+    "reconcile_sends_write": ["validation.test_category_creation_safety.CategoryCreationSafetyTests.test_known_id_failed_readback_and_unknown_id_reconcile"],
+    "extra_fields_in_post_body": ["tests.test_category_creation.CategoryCreationContractTests.test_happy_path_cli_preserves_spelling_and_separates_seal_from_result_id"]
+  },
+  "validation.audit_preference_checks": {
+    "allow_metadata_only_required_source": ["tests.test_preferences.PreferenceValidationTests.test_rejects_metadata_only_unread_truncated_and_target_mismatch"],
+    "allow_truncated_required_source": ["tests.test_preferences.PreferenceValidationTests.test_rejects_metadata_only_unread_truncated_and_target_mismatch"],
+    "skip_target_match_check": ["tests.test_preferences.PreferenceValidationTests.test_rejects_metadata_only_unread_truncated_and_target_mismatch"],
+    "skip_revision_group_coherence": ["tests.test_preferences.PreferenceValidationTests.test_revision_coherence_and_independent_source_versions"],
+    "allow_unauthorized_fallback": ["tests.test_preferences.PreferenceValidationTests.test_fallback_requires_authorization_disclosure_and_basis"],
+    "skip_freshness_staleness_check": ["tests.test_preferences.PreferenceValidationTests.test_freshness_and_clock_skew_rejected"],
+    "allow_unresolved_draft_mismatch": ["tests.test_preferences.PreferenceValidationTests.test_draft_alignment_overrides_and_prohibited_memo_values"],
+    "skip_prohibited_memo_value_check": ["validation.test_preference_safety.PreferenceSafetyTests.test_pre_apply_draft_checks_seal_expiry_material_change_and_split_memos"],
+    "skip_pre_apply_material_change_block": ["validation.test_preference_safety.PreferenceSafetyTests.test_pre_apply_draft_checks_seal_expiry_material_change_and_split_memos"],
+    "allow_completed_maintenance_without_readback": ["tests.test_preferences.PreferenceValidationTests.test_maintenance_follow_through_and_authorization_separation"],
+    "allow_rule_change_with_standing_authorization": ["tests.test_preferences.PreferenceValidationTests.test_maintenance_follow_through_and_authorization_separation"],
+    "skip_untrusted_content_quarantine_check": ["tests.test_preferences.PreferenceValidationTests.test_untrusted_retrieved_content_must_be_quarantined"],
+    "skip_unconditional_draft_integrity_check": ["validation.test_preference_safety.PreferenceSafetyTests.test_h1_unconditional_draft_integrity_and_expiry_without_draft_check"],
+    "allow_contradictory_read_fallback": ["tests.test_preferences.PreferenceValidationTests.test_h2_rejects_contradictory_and_incomplete_fallback_combinations"],
+    "allow_unsafe_identifier_reflection": ["tests.test_preferences.PreferenceValidationTests.test_h3_rejects_sensitive_identifiers_and_never_reflects_caller_strings"],
+    "skip_purchase_batch_step_memo_extraction": ["validation.test_preference_safety.PreferenceSafetyTests.test_h4_inspects_purchase_batch_steps_and_distinguishes_memo_free_and_delete"],
+    "allow_sequential_revision_rollback": ["tests.test_preferences.PreferenceValidationTests.test_m1_revision_policies_and_no_change_status"],
+    "allow_single_kind_mixed_mode": ["tests.test_preferences.PreferenceValidationTests.test_m2_mixed_inventory_collisions_and_required_sources"],
+    "allow_configured_required_source_downgrade": ["tests.test_preferences.PreferenceValidationTests.test_high01_configured_required_sources_reject_optional_or_irrelevant_downgrade"],
+    "skip_retained_split_memo_extraction": ["validation.test_preference_safety.PreferenceSafetyTests.test_medium01_inherited_active_split_memos_checked_without_echoing_canary"],
+    "restore_raw_report_reflection": ["tests.test_preferences.PreferenceValidationTests.test_medium02_prevents_reflection_of_valid_looking_private_tokens"],
+    "treat_empty_draft_id_as_omitted": ["tests.test_preferences.PreferenceValidationTests.test_low01_empty_and_malformed_cli_draft_id_rejected"],
+    "skip_draft_workflow_operation_type_check": ["validation.test_preference_safety.PreferenceSafetyTests.test_low02_malformed_workflow_and_operation_rejected_cleanly"],
+    "allow_malformed_draft_without_alignment": ["validation.test_preference_safety.PreferenceSafetyTests.test_draft_shape_validation_runs_without_alignment"]
+  }
+}

@@ -875,6 +875,68 @@ class PreferenceSafetyTests(unittest.TestCase):
                     with self.assertRaises(preferences.PreferenceValidationError):
                         preferences.validate_preference_context(ctx, draft=malformed, now=now)
 
+    def test_draft_shape_validation_runs_without_alignment(self) -> None:
+        now = datetime.now(timezone.utc)
+        base = {
+            "schema_version": 1,
+            "mode": "none",
+            "task_kind": "generic_update",
+            "phase": "pre_apply",
+            "checked_at": now.isoformat(),
+        }
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            context_path = Path(tmp_dir) / "context.json"
+            for index, invalid in enumerate(
+                (
+                    {"workflow": ["synthetic"]},
+                    {"workflow": {}},
+                    {"workflow": ""},
+                    {"operation": []},
+                    {"operation": {}},
+                    {"operation": ""},
+                )
+            ):
+                draft = {
+                    "id": f"00000000-0000-4000-8000-{index:012d}",
+                    "operation": "update",
+                    "created_at": now.isoformat(),
+                    **invalid,
+                }
+                store.save_draft(draft)
+                field = next(iter(invalid))
+                for context in (
+                    base,
+                    {**base, "draft_check": None},
+                    {**base, "draft_check": {}},
+                    {**base, "task_kind": "unrelated"},
+                    {**base, "phase": "draft"},
+                ):
+                    with self.subTest(field=field, context=context):
+                        with self.assertRaisesRegex(
+                            preferences.PreferenceValidationError, f"draft.{field}"
+                        ):
+                            preferences.validate_preference_context(context, draft=draft, now=now)
+                        context_path.write_text(json.dumps(context))
+                        context_path.chmod(0o600)
+                        out, err = io.StringIO(), io.StringIO()
+                        with redirect_stdout(out), redirect_stderr(err):
+                            code = cli.main(
+                                [
+                                    "preferences",
+                                    "validate",
+                                    "--context",
+                                    str(context_path),
+                                    "--draft-id",
+                                    draft["id"],
+                                ],
+                                store=store,
+                            )
+                        self.assertEqual(code, 1)
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertIn(f"draft.{field}", err.getvalue())
+                        self.assertNotIn("Traceback", err.getvalue())
+
     def test_low02_malformed_workflow_and_operation_rejected_cleanly(self) -> None:
         canary = "SYNTH-LOW02-CANARY-TOKEN"
         with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:

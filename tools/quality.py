@@ -13,19 +13,21 @@ import sys
 import tempfile
 
 from tools.consistency import digest
-from tools.install_skill import LocalPaths
+from tools.install_skill import InstallError, LocalPaths
 
-MUTATIONS = (
-    ("validation.audit_mutation_checks", 7),
-    ("validation.audit_new_payee_checks", 4),
-    ("validation.audit_transaction_read_checks", 10),
-    ("validation.audit_budget_planning_checks", 7),
-    ("validation.audit_purchase_checks", 8),
-    ("validation.audit_single_category_checks", 5),
-    ("validation.audit_scheduled_checks", 18),
-    ("validation.audit_category_creation_checks", 12),
-    ("validation.audit_preference_checks", 23),
+# This reviewed inventory is independent of child stdout and saved reports.
+MUTATION_INVENTORY = json.loads(
+    LocalPaths().read(Path(__file__).with_name("mutation_inventory.json"))
 )
+MUTATIONS = tuple((module, len(faults)) for module, faults in MUTATION_INVENTORY.items())
+ORDINARY_CHECKS = (
+    ("tools.checks", "consistency"),
+    ("tools.checks", "core"),
+    ("tools.checks", "safety"),
+)
+COMMAND_PREFIX = ("python3", "-B", "-m")
+REPORT_SCHEMA_VERSION = 2
+SPLIT_SUITES = ("baseline_suite", "added_contract_suite")
 
 
 def _is_nonneg_int(value):
@@ -81,7 +83,22 @@ def _valid_control(control):
                 return False
     if not has_failure_field:
         return False
-    return not ("failed_tests" in control and control["failed_tests"] != [])
+    return (
+        control.get("failed_tests", []) == []
+        and control.get("first_failure") is None
+        and control.get("detected", False) is False
+    )
+
+
+def _valid_failure_counts(row, field):
+    failed = row["failed_tests"]
+    # A method can fail several subtests but is listed only once.
+    return (
+        len(failed) == len(set(failed))
+        and len(failed) <= min(row["tests"], row[field])
+        and row.get("first_failure", failed[0] if failed else None)
+        == (failed[0] if failed else None)
+    )
 
 
 def _valid_split_suite(suite):
@@ -101,6 +118,8 @@ def _valid_split_suite(suite):
         return False
     if not _valid_test_id_list(suite.get("failed_tests"), non_empty=suite["failure_count"] > 0):
         return False
+    if "failures" in suite or not _valid_failure_counts(suite, "failure_count"):
+        return False
     if suite["failure_count"] == 0:
         return suite["failed_tests"] == [] and suite["detected"] is False
     return (
@@ -116,7 +135,9 @@ def _valid_fault_row(fault):
     name = fault.get("fault")
     if not isinstance(name, str) or not name.strip():
         return False
-    if "baseline_suite" in fault or "added_contract_suite" in fault:
+    if any(key in fault for key in SPLIT_SUITES):
+        if set(fault) != {"fault", "exercised", "combined_detected", *SPLIT_SUITES}:
+            return False
         baseline = fault.get("baseline_suite")
         added = fault.get("added_contract_suite")
         if not (_valid_split_suite(baseline) and _valid_split_suite(added)):
@@ -146,10 +167,26 @@ def _valid_fault_row(fault):
         return False
     if not _valid_test_id_list(fault.get("failed_tests"), non_empty=True):
         return False
-    return _matches_targets(fault["failed_tests"], fault["target_tests"])
+    return (
+        "failure_count" not in fault
+        and "combined_detected" not in fault
+        and _valid_failure_counts(fault, "failures")
+        and _matches_targets(fault["failed_tests"], fault["target_tests"])
+    )
 
 
-def _valid_mutation_payload(control, faults, expected):
+def _matches_fault_inventory(fault, spec):
+    if isinstance(spec, list):
+        return fault.get("target_tests") == spec and set(fault["failed_tests"]) <= set(spec)
+    return all(
+        key in fault
+        and fault[key]["target_tests"] == spec[key]["targets"]
+        and set(fault[key]["failed_tests"]) <= set(spec[key]["allowed_failures"])
+        for key in SPLIT_SUITES
+    )
+
+
+def _valid_mutation_payload(control, faults, expected, *, inventory=None):
     if not _is_pos_int(expected) or not isinstance(faults, list):
         return False
     if not _valid_control(control):
@@ -158,69 +195,95 @@ def _valid_mutation_payload(control, faults, expected):
         return False
     if not all(_valid_fault_row(fault) for fault in faults):
         return False
-    return len({fault["fault"] for fault in faults}) == expected
+    names = {fault["fault"] for fault in faults}
+    if len(names) != expected:
+        return False
+    return inventory is None or (
+        names == inventory.keys()
+        and all(_matches_fault_inventory(fault, inventory[fault["fault"]]) for fault in faults)
+    )
 
 
-def mutation_result(output, expected):
+def mutation_result(output, expected, *, inventory=None):
     try:
         rows = [json.loads(line) for line in output.splitlines() if line.strip()]
         if not rows or not isinstance(rows[0], dict) or "control" not in rows[0]:
             return {"passed": False, "reason": "Missing or invalid structured mutation results"}
         control = rows[0]["control"]
         faults = rows[1:]
-        valid = _valid_mutation_payload(control, faults, expected)
+        valid = _valid_mutation_payload(control, faults, expected, inventory=inventory)
         return {"passed": bool(valid), "control": control, "faults": faults}
     except (ValueError, KeyError, IndexError, TypeError):
         return {"passed": False, "reason": "Missing or invalid structured mutation results"}
 
 
-def _valid_report_check(entry):
-    if not isinstance(entry, dict):
-        return False
-    if not (
-        entry.get("passed") is True
-        and entry.get("exit_code") == 0
-        and entry.get("terminal_status") == "completed"
+def _expected_checks(mode):
+    checks = list(ORDINARY_CHECKS)
+    if mode == "full":
+        checks.extend((module, None) for module in MUTATION_INVENTORY)
+    return checks
+
+
+def _report_command(module, kind):
+    return (*COMMAND_PREFIX, module, *((kind,) if kind is not None else ()))
+
+
+def _valid_report_check(entry, module, kind):
+    if (
+        entry.get("passed") is not True
+        or type(entry.get("exit_code")) is not int
+        or entry["exit_code"] != 0
+        or entry.get("terminal_status") != "completed"
     ):
         return False
-    mutation_map = dict(MUTATIONS)
-    command = entry.get("command")
-    module = (
-        command[3]
-        if isinstance(command, list)
-        and len(command) == 4
-        and command[:3] == ["python3", "-B", "-m"]
-        else None
-    )
-    if module in mutation_map or "faults" in entry or "control" in entry:
-        expected = mutation_map.get(module)
-        if expected is None:
-            faults = entry.get("faults")
-            expected = len(faults) if isinstance(faults, list) else 0
-        return _valid_mutation_payload(entry.get("control"), entry.get("faults"), expected)
-    if "tests" in entry:
-        return (
-            _is_pos_int(entry.get("tests"))
-            and _is_nonneg_int(entry.get("failures"))
-            and entry["failures"] == 0
-            and _is_nonneg_int(entry.get("errors"))
-            and entry["errors"] == 0
-            and _is_nonneg_int(entry.get("skipped"))
-            and entry["skipped"] == 0
+    if kind is None:
+        inventory = MUTATION_INVENTORY[module]
+        return _valid_mutation_payload(
+            entry.get("control"), entry.get("faults"), len(inventory), inventory=inventory
         )
-    return True
+    if "faults" in entry or "control" in entry:
+        return False
+    if kind == "consistency":
+        return entry.get("issues") == [] and "tests" not in entry
+    return (
+        _is_pos_int(entry.get("tests"))
+        and all(
+            type(entry.get(key)) is int and entry[key] == 0
+            for key in ("failures", "errors", "skipped")
+        )
+        and entry.get("failed_cases") == []
+    )
+
+
+def _valid_checks(checks, mode):
+    expected = {_report_command(*check): check for check in _expected_checks(mode)}
+    if not isinstance(checks, list) or len(checks) != len(expected):
+        return False
+    for entry in checks:
+        if not isinstance(entry, dict):
+            return False
+        command = entry.get("command")
+        if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
+            return False
+        check = expected.pop(tuple(command), None)
+        if check is None or not _valid_report_check(entry, *check):
+            return False
+    return not expected
 
 
 def current(report, source_digest, required_mode=None):
-    checks = report.get("checks", [])
-    expected = 3 + len(MUTATIONS) if report.get("mode") == "full" else 3
+    if not isinstance(report, dict):
+        return False
+    mode = report.get("mode")
     return (
-        (required_mode is None or report.get("mode") == required_mode)
+        mode in ("quick", "full")
+        and (required_mode is None or mode == required_mode)
+        and type(report.get("schema_version")) is int
+        and report["schema_version"] == REPORT_SCHEMA_VERSION
         and report.get("source_digest") == source_digest
         and report.get("status") == "passed"
-        and isinstance(checks, list)
-        and len(checks) == expected
-        and all(_valid_report_check(r) for r in checks)
+        and "source_changed" not in report
+        and _valid_checks(report.get("checks"), mode)
     )
 
 
@@ -238,12 +301,15 @@ def main():
         path = Path(os.path.abspath(args.check_report))
         if path.parent != root / "tmp/quality":
             raise SystemExit("Select a local report under this checkout tmp/quality directory")
-        report = json.loads(safe.read(path))
+        try:
+            report = json.loads(safe.read(path))
+        except (InstallError, OSError, ValueError, RecursionError):
+            report = None
         valid = current(report, before, args.mode)
         print("Report is current and passed" if valid else "Report is stale or not passed")
         return 0 if valid else 1
     report = {
-        "schema_version": 1,
+        "schema_version": REPORT_SCHEMA_VERSION,
         "mode": args.mode,
         "started_at": datetime.now(UTC).isoformat(),
         "source_digest": before,
@@ -258,9 +324,6 @@ def main():
     }
     git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, text=True, capture_output=True)
     report["revision"] = git.stdout.strip() if git.returncode == 0 else "uncommitted"
-    checks = [("tools.checks", "consistency"), ("tools.checks", "core"), ("tools.checks", "safety")]
-    if args.mode == "full":
-        checks.extend((module, None) for module, _ in MUTATIONS)
     with tempfile.TemporaryDirectory(prefix="ynab-offline-", dir="/private/tmp") as temporary:
         env = os.environ.copy()
         env.update(
@@ -272,7 +335,7 @@ def main():
             YNAB_TEST_HOME=str(Path.home()),
             PYTHONPATH=str(root / "tools/offline_guard") + os.pathsep + str(root),
         )
-        for module, kind in checks:
+        for module, kind in _expected_checks(args.mode):
             command = [sys.executable, "-B", "-m", module] + ([kind] if kind else [])
             print("Checking " + (kind or module) + "...", flush=True)
             try:
@@ -289,10 +352,11 @@ def main():
                         }
                         print(completed.stderr)
                 else:
-                    result = mutation_result(completed.stdout, dict(MUTATIONS)[module])
+                    inventory = MUTATION_INVENTORY[module]
+                    result = mutation_result(completed.stdout, len(inventory), inventory=inventory)
                 result["passed"] = result.get("passed", False) and completed.returncode == 0
                 result.update(
-                    command=["python3", "-B", "-m", module] + ([kind] if kind else []),
+                    command=list(_report_command(module, kind)),
                     exit_code=completed.returncode,
                     terminal_status="completed",
                 )
@@ -310,7 +374,7 @@ def main():
     except ValueError:
         same_source = False
     report["status"] = (
-        "passed" if all(r["passed"] for r in report["checks"]) and same_source else "failed"
+        "passed" if same_source and _valid_checks(report["checks"], args.mode) else "failed"
     )
     if not same_source:
         report["source_changed"] = True

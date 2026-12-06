@@ -303,6 +303,7 @@ def _check_draft_integrity(
         return
 
     _verify_review(draft)
+    _validate_draft_shape_fields(draft)
     _require_nonempty_str(draft.get("id"), "draft.id")
     draft_created = _parse_utc_timestamp(draft.get("created_at"), "draft.created_at")
     if phase == "pre_apply":

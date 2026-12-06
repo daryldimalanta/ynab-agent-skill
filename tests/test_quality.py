@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Daryl Dimalanta
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,38 @@ import unittest
 from unittest.mock import patch
 
 from tools import consistency, quality
+
+
+def _successful_report(mode):
+    completed = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}
+    prefix = ['python3', '-B', '-m', 'tools.checks']
+    checks = [dict(completed, command=prefix + ['consistency'], issues=[])]
+    counts = {'tests': 1, 'failures': 0, 'errors': 0, 'skipped': 0}
+    for kind in ('core', 'safety'):
+        checks.append(dict(completed, command=prefix + [kind], failed_cases=[], **counts))
+    if mode == 'full':
+        for module, inventory in quality.MUTATION_INVENTORY.items():
+            faults = []
+            for name, spec in inventory.items():
+                if isinstance(spec, list):
+                    faults.append(dict(counts, fault=name, failures=1, exercised=True,
+                                       detected=True, target_tests=list(spec), failed_tests=spec[:1]))
+                else:
+                    row = {'fault': name, 'exercised': True, 'combined_detected': True}
+                    for key, expected in spec.items():
+                        failed = expected['allowed_failures'][:1]
+                        row[key] = {
+                            'tests': 1, 'failure_count': len(failed), 'errors': 0, 'skipped': 0,
+                            'target_tests': list(expected['targets']), 'failed_tests': failed,
+                            'exercised': bool(failed), 'detected': bool(failed),
+                        }
+                    faults.append(row)
+            checks.append(dict(completed, command=['python3', '-B', '-m', module],
+                               control=dict(counts), faults=faults))
+    return {
+        'schema_version': 2, 'source_digest': 'new', 'status': 'passed',
+        'mode': mode, 'checks': checks,
+    }
 
 
 class QualityTests(unittest.TestCase):
@@ -45,8 +78,7 @@ class QualityTests(unittest.TestCase):
             self.assertFalse(quality.current(report, 'new'))
 
     def test_quick_report_cannot_satisfy_full_gate(self):
-        report = {'source_digest': 'new', 'status': 'passed', 'mode': 'quick',
-                  'checks': [{'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}] * 3}
+        report = _successful_report('quick')
         self.assertTrue(quality.current(report, 'new', 'quick'))
         self.assertFalse(quality.current(report, 'new', 'full'))
 
@@ -55,12 +87,82 @@ class QualityTests(unittest.TestCase):
         self.assertIn(('validation.audit_single_category_checks', 5), quality.MUTATIONS)
         self.assertIn(('validation.audit_scheduled_checks', 18), quality.MUTATIONS)
         self.assertIn(('validation.audit_category_creation_checks', 12), quality.MUTATIONS)
-        self.assertIn(('validation.audit_preference_checks', 23), quality.MUTATIONS)
-        completed = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}
-        report = {'source_digest': 'new', 'status': 'passed', 'mode': 'full', 'checks': [completed] * (2 + len(quality.MUTATIONS))}
-        self.assertFalse(quality.current(report, 'new', 'full'))
-        report['checks'].append(completed)
+        self.assertIn(('validation.audit_preference_checks', 24), quality.MUTATIONS)
+        report = _successful_report('full')
         self.assertTrue(quality.current(report, 'new', 'full'))
+        report['checks'] = [
+            c for c in report['checks'] if c['command'][-1] != 'validation.audit_purchase_checks'
+        ]
+        self.assertFalse(quality.current(report, 'new', 'full'))
+
+    def test_saved_report_rejects_evidence_free_success_rows(self):
+        completed = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed'}
+        for mode, count in [('quick', 3), ('full', 3 + len(quality.MUTATIONS))]:
+            with self.subTest(mode=mode):
+                report = {'source_digest': 'new', 'status': 'passed',
+                          'schema_version': 2, 'mode': mode, 'checks': [completed] * count}
+                self.assertFalse(quality.current(report, 'new', mode))
+
+    def test_saved_report_rejects_malformed_inputs(self):
+        for payload in (None, [], {'mode': []}):
+            self.assertFalse(quality.current(payload, 'new', 'quick'))
+        for module in ([], {}, None, 42):
+            with self.subTest(module=module):
+                report = _successful_report('quick')
+                report['checks'][0]['command'][3] = module
+                self.assertFalse(quality.current(report, 'new', 'quick'))
+
+    def test_saved_report_requires_known_checks_faults_and_targets(self):
+        original = _successful_report('full')
+        self.assertTrue(quality.current(original, 'new', 'full'))
+        for edit in ('duplicate_runner', 'missing_safety', 'unknown_command', 'renamed_fault',
+                     'swapped_targets', 'case_count', 'split_error', 'duplicate_method',
+                     'false_exit_code', 'missing_test_evidence', 'missing_consistency_evidence',
+                     'wrong_schema', 'source_changed'):
+            with self.subTest(edit=edit):
+                report = deepcopy(original)
+                checks = report['checks']
+                row = checks[-1]['faults'][0]
+                if edit == 'duplicate_runner':
+                    checks[-1] = checks[-2]
+                elif edit == 'missing_safety':
+                    checks[2] = checks[0]
+                elif edit == 'unknown_command':
+                    checks[-1]['command'][-1] = 'validation.audit_unknown_checks'
+                elif edit == 'renamed_fault':
+                    row['fault'] = 'unrelated_fault'
+                elif edit == 'swapped_targets':
+                    row.update(target_tests=['tests.other.test_unrelated'],
+                               failed_tests=['tests.other.test_unrelated'])
+                elif edit == 'case_count':
+                    row['target_tests'].append('tests.other.test_unrelated')
+                    row['failed_tests'].append('tests.other.test_unrelated')
+                elif edit == 'split_error':
+                    checks[3]['faults'][0]['errors'] = 1
+                elif edit == 'duplicate_method':
+                    row['failed_tests'] *= 2
+                    row['failures'] = 2
+                elif edit == 'false_exit_code':
+                    checks[0]['exit_code'] = False
+                elif edit == 'missing_test_evidence':
+                    del checks[2]['failed_cases']
+                elif edit == 'missing_consistency_evidence':
+                    del checks[0]['issues']
+                elif edit == 'wrong_schema':
+                    report['schema_version'] = 1
+                else:
+                    report['source_changed'] = True
+                self.assertFalse(quality.current(report, 'new', 'full'))
+
+        # Valid repeated subtest failures share one canonical test-method ID.
+        report = deepcopy(original)
+        report['checks'][-1]['faults'][0]['failures'] = 3
+        self.assertTrue(quality.current(report, 'new', 'full'))
+
+        # Repointing a failing test inside a general runner suite cannot satisfy a fault.
+        row = report['checks'][3]['faults'][0]['added_contract_suite']
+        row['failed_tests'] = [row['target_tests'][0] + '.UnrelatedTests.test_case']
+        self.assertFalse(quality.current(report, 'new', 'full'))
 
     def test_failed_test_collection_cannot_pass(self):
         from tools.checks import suite
@@ -479,37 +581,9 @@ for path in (sys.argv[1] + '/fictional.txt', sys.argv[2] + '/bridge/fictional.tx
                 self.assertFalse(check_lines([split_control, bad_split], 1))
 
         # current() must reject a full report containing a mutation entry with missing evidence
-        core_ok = {
-            'passed': True,
-            'exit_code': 0,
-            'terminal_status': 'completed',
-            'tests': 10,
-            'failures': 0,
-            'errors': 0,
-            'skipped': 0,
-        }
-        cons_ok = {'passed': True, 'exit_code': 0, 'terminal_status': 'completed', 'issues': []}
-        full_checks = [cons_ok, core_ok, core_ok]
-        for module_name, expected_count in quality.MUTATIONS:
-            full_checks.append(
-                {
-                    'command': ['python3', '-B', '-m', module_name],
-                    'passed': True,
-                    'exit_code': 0,
-                    'terminal_status': 'completed',
-                    'control': good_control['control'],
-                    'faults': [
-                        dict(good_fault, fault=f'fault_{idx}') for idx in range(expected_count)
-                    ],
-                }
-            )
-        valid_full = {
-            'source_digest': 'abc',
-            'status': 'passed',
-            'mode': 'full',
-            'checks': full_checks,
-        }
-        self.assertTrue(quality.current(valid_full, 'abc', 'full'))
+        valid_full = _successful_report('full')
+        full_checks = valid_full['checks']
+        self.assertTrue(quality.current(valid_full, 'new', 'full'))
         self.assertFalse(quality.current(valid_full, 'stale-digest', 'full'))
 
         tampered_checks = list(full_checks)
@@ -521,4 +595,4 @@ for path in (sys.argv[1] + '/fictional.txt', sys.argv[2] + '/bridge/fictional.tx
             ],
         )
         tampered_full = dict(valid_full, checks=tampered_checks)
-        self.assertFalse(quality.current(tampered_full, 'abc', 'full'))
+        self.assertFalse(quality.current(tampered_full, 'new', 'full'))

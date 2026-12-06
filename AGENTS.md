@@ -50,6 +50,9 @@ When sources disagree, report the discrepancy and determine intended behavior fr
 
 ## Tests and refactors
 
+- For a safety or verification fix, identify the invariant and trace every entry point, early return, and optional input that can bypass it. Reproduce the reported defect and exercise adjacent failure paths before marking the invariant verified.
+- When an existing expectation accepts the defect, document the conflict. Keep the old scenario as a rejection test and add a complete positive control that preserves the original test’s purpose.
+- For checks that certify other checks, verify missing, duplicate, substituted, malformed, and contradictory evidence. Match observed evidence to the expected inventory from source.
 - Preserve the meaning of existing safety assertions. Repair defects or explain a requirement change; do not remove assertions, broaden expected exceptions, or bless new snapshots solely to make tests pass.
 - Maintain a mapping of moved safety cases. Count changes need an explanation if cases are removed, combined, or split; identical totals are not a correctness requirement.
 - Patch names where the caller looks them up. After moving code, verify that both test doubles and injected mutations still affect the executed path.
