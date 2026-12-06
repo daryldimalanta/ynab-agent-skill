@@ -1,5 +1,15 @@
 # Validation
 
+## Verification hardening for 0.13.4 — 2026-12-06 (UTC)
+
+Draft integrity now rejects malformed workflow and operation fields when a valid seal accompanies an omitted, null or empty alignment context. Valid generic drafts can still omit the workflow. The change preserves seal serialization. Saved quality reports use schema 2 and require the exact consistency, core, safety and selected mutation commands. The verifier binds faults and test targets to the reviewed source inventory and rejects malformed or contradictory evidence. It verifies report structure and source currency. Reports are local records and carry no cryptographic signature of execution.
+
+The implementation at `36ccca2` passed `python3 -B -m tools.dev_checks` (46 formatted files and 21 strict mypy modules), `python3 -B -m tools.quality quick` and `python3 -B -m tools.quality full` on Python 3.12.15. The full report `tmp/quality/20261206T103838834112Z.json` passed `--check-report` against the implementation bytes. The earlier 0.13.3 report was rejected. Results were 399 core and 96 safety tests with zero failures, errors or skips, plus 95 exercised and detected faults across nine runners, including 24 preference faults. The new draft-shape fault produced 30 targeted assertion failures and zero errors. Eight independently modified in-memory copies of the full report failed validation, and five malformed or incomplete reports failed through the CLI with controlled exit 1.
+
+The offline lock check and clean-snapshot build passed. The wheel had 27 allowlisted members and the source distribution had 56 entries, including 52 regular files and no links. Both installed skills matched their ten canonical public files and all four launchers reported 0.13.4. This validation used offline tests and synthetic data.
+
+Coverage correction for 0.13.3, recorded 2026-12-06. Count unique executable file and line pairs over all nested code objects and use only positive source line numbers from Python's bytecode line tables. Collect executed lines from the same core and safety suites under Python 3.12 `sys.monitoring`. The 0.13.3 denominators previously included bytecode line zero. Using the same positive-line method as 0.13.2, 0.13.3 measured 6,686/7,225 (92.5%) overall and 984/1,013 (97.1%) in preferences. The clean-snapshot 0.13.4 run measured 6,687/7,226 (92.5%) overall and 985/1,014 (97.1%) in preferences.
+
 ## Independent preference & mutation-gate hardening — 2026-12-06 (UTC)
 
 Version **0.13.3** on base `20761e69f055af304ddc71b4375d6f62a54666f2` (validated tree `353f4a80205d6dc9d0c26ba7db3a877c330fc06d`) resolves all six independent Codex audit findings on `0.13.2` with red-then-green regression tests and targeted mutation gates:
