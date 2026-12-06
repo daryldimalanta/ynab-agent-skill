@@ -48,31 +48,27 @@ OBLIGATION_STATUSES = ("pending", "completed", "no_change", "deferred", "blocked
 AUTHORIZATIONS = ("none", "authorized", "standing_authorized")
 REVISION_POLICIES = ("sequential", "opaque", "unversioned")
 
-MEMO_FREE_WORKFLOWS = frozenset({"transaction_delete", "budget_planning", "category_creation"})
-MEMO_FREE_OPERATIONS = frozenset(
-    {
-        "delete",
-        "scheduled_delete",
-        "budget_assign",
-        "category_create",
-        "receipt_approval",
-        "purchase_adopt",
-    }
+_TRANSACTION_OPERATIONS = frozenset({"create", "update", "delete"})
+_RECEIPT_OPERATIONS = frozenset(
+    {"receipt_create", "receipt_split", "receipt_categorize", "receipt_approval"}
 )
-SINGLE_PAYLOAD_WORKFLOWS = frozenset(
-    {"receipt_split", "deletion_restore", "scheduled_transactions"}
-)
-SINGLE_PAYLOAD_OPERATIONS = frozenset(
-    {
-        "create",
-        "update",
-        "receipt_categorize",
-        "receipt_split",
-        "receipt_create",
-        "scheduled_create",
-        "scheduled_update",
-    }
-)
+DRAFT_OPERATIONS = {
+    None: _TRANSACTION_OPERATIONS | _RECEIPT_OPERATIONS,
+    "transactions": _TRANSACTION_OPERATIONS | _RECEIPT_OPERATIONS,
+    "receipt_split": _RECEIPT_OPERATIONS,
+    "deletion_restore": frozenset({"create"}),
+    "transaction_delete": frozenset({"delete"}),
+    "budget_planning": frozenset({"budget_assign"}),
+    "category_creation": frozenset({"category_create"}),
+    "scheduled_transactions": frozenset(
+        {"scheduled_create", "scheduled_update", "scheduled_delete"}
+    ),
+    "purchase_batch": frozenset({"purchase_create", "purchase_reconcile", "purchase_adopt"}),
+    "purchase_step": _TRANSACTION_OPERATIONS,
+}
+_DELETE_OPERATIONS = frozenset({"delete", "scheduled_delete"})
+_INHERITING_OPERATIONS = frozenset({"update", "scheduled_update"})
+
 
 TOP_KEYS = frozenset(
     {
@@ -302,8 +298,8 @@ def _check_draft_integrity(
             )
         return
 
+    _require_dict(draft, "draft")
     _verify_review(draft)
-    _validate_draft_shape_fields(draft)
     _require_nonempty_str(draft.get("id"), "draft.id")
     draft_created = _parse_utc_timestamp(draft.get("created_at"), "draft.created_at")
     if phase == "pre_apply":
@@ -752,57 +748,69 @@ def _validate_draft_shape_fields(draft: dict[str, Any]) -> tuple[str | None, str
     return workflow, operation
 
 
-def _extract_draft_memos(draft: dict[str, Any]) -> list[str]:
-    workflow, operation = _validate_draft_shape_fields(draft)
+def _inherited_memo_containers(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        record.get("before_detail"),
+        record.get("before_invariants"),
+        record.get("before_summary"),
+    )
 
-    if workflow in MEMO_FREE_WORKFLOWS or operation in MEMO_FREE_OPERATIONS:
-        return []
 
-    if workflow == "purchase_batch":
-        payload = _require_dict(draft.get("payload"), "draft.payload")
-        steps = _require_list(payload.get("steps"), "draft.payload.steps")
-        if not steps:
-            raise PreferenceValidationError("draft.payload.steps must not be empty")
-        memos: list[str] = []
-        for idx, raw_step in enumerate(steps):
-            step = _require_dict(raw_step, f"draft.payload.steps[{idx}]")
-            step_op = _require_nonempty_str(
-                step.get("operation"), f"draft.payload.steps[{idx}].operation"
+def _purchase_step_memos(payload: dict[str, Any], *, operation: str) -> list[str]:
+    steps = _require_list(payload.get("steps"), "draft.payload.steps")
+    if not steps and operation != "purchase_adopt":
+        raise PreferenceValidationError("draft.payload.steps must not be empty")
+    if steps and operation == "purchase_adopt":
+        raise PreferenceValidationError("draft.payload.steps must be empty for adoption")
+    memos: list[str] = []
+    for idx, raw_step in enumerate(steps):
+        label = f"draft.payload.steps[{idx}]"
+        step = _require_dict(raw_step, label)
+        step_op = _require_nonempty_str(step.get("operation"), f"{label}.operation")
+        if step_op in {"create", "update"}:
+            memos.extend(
+                _extract_payload_memos(
+                    step.get("payload"),
+                    label=f"{label}.payload",
+                    allow_inherited=step_op == "update",
+                    inherited_containers=_inherited_memo_containers(step),
+                )
             )
-            if step_op in {"delete", "observe"}:
-                continue
-            if step_op in {"create", "update"}:
-                memos.extend(
-                    _extract_payload_memos(
-                        step.get("payload"),
-                        label=f"draft.payload.steps[{idx}].payload",
-                        allow_inherited=step_op == "update",
-                        inherited_containers=(
-                            step.get("before_detail"),
-                            step.get("before_invariants"),
-                            step.get("before_summary"),
-                        ),
-                    )
-                )
-            else:
-                raise PreferenceValidationError(
-                    f"Unsupported purchase batch step operation at draft.payload.steps[{idx}]"
-                )
-        return memos
+        elif step_op == "observe" or (step_op == "delete" and "payload" in step):
+            _require_dict(step.get("payload"), f"{label}.payload")
+        elif step_op != "delete":
+            raise PreferenceValidationError(f"Unsupported purchase batch step at {label}")
+    return memos
 
-    if workflow in SINGLE_PAYLOAD_WORKFLOWS or operation in SINGLE_PAYLOAD_OPERATIONS:
-        return _extract_payload_memos(
-            draft.get("payload"),
-            label="draft.payload",
-            allow_inherited=operation in {"update", "scheduled_update"},
-            inherited_containers=(
-                draft.get("before_detail"),
-                draft.get("before_invariants"),
-                draft.get("before_summary"),
-            ),
-        )
 
-    raise PreferenceValidationError("Unsupported draft shape for memo inspection")
+def _validate_draft_structure(draft: dict[str, Any], *, phase: str) -> list[str]:
+    """Check the reviewed containers used by preflight and collect writable memos."""
+    workflow, operation = _validate_draft_shape_fields(draft)
+    if operation not in DRAFT_OPERATIONS.get(workflow, ()):
+        raise PreferenceValidationError("Unsupported draft.workflow/operation combination")
+    if "payload" not in draft and (phase == "draft" or operation in _DELETE_OPERATIONS):
+        return []
+    payload = _require_dict(draft.get("payload"), "draft.payload")
+    if workflow == "purchase_batch":
+        return _purchase_step_memos(payload, operation=operation)
+    if operation == "budget_assign":
+        if type(payload.get("budgeted")) is not int:
+            raise PreferenceValidationError("draft.payload.budgeted must be an integer")
+        return []
+    if operation == "category_create":
+        for field in ("name", "category_group_id"):
+            _require_nonempty_str(payload.get(field), f"draft.payload.{field}")
+        return []
+    if operation in _DELETE_OPERATIONS:
+        return []
+    memos = _extract_payload_memos(
+        payload,
+        label="draft.payload",
+        allow_inherited=operation in _INHERITING_OPERATIONS,
+        inherited_containers=_inherited_memo_containers(draft),
+    )
+    # Approval on an already matching receipt does not write its memo fields.
+    return [] if operation == "receipt_approval" else memos
 
 
 def _check_prohibited_memo_values(
@@ -845,7 +853,7 @@ def _validate_mismatches(raw_mismatches: Any) -> list[Any]:
 def _check_draft_alignment(
     context: dict[str, Any],
     *,
-    draft: dict[str, Any] | None,
+    draft_memos: list[str],
     issues: list[dict[str, str]],
 ) -> None:
     mode = context["mode"]
@@ -930,10 +938,7 @@ def _check_draft_alignment(
         _require_nonempty_str(v, "draft_check.prohibited_memo_values[]") for v in prohibited_raw
     ]
 
-    all_memos = list(proposed_memos)
-    if draft is not None:
-        all_memos.extend(_extract_draft_memos(draft))
-    _check_prohibited_memo_values(all_memos, prohibited, issues)
+    _check_prohibited_memo_values(proposed_memos + draft_memos, prohibited, issues)
 
     material_change = _require_bool(
         draft_check.get("material_preference_change", False),
@@ -1353,6 +1358,7 @@ def validate_preference_context(
         now_dt=now_dt,
         issues=draft_issues,
     )
+    draft_memos = _validate_draft_structure(draft, phase=phase) if draft is not None else []
 
     raw_sources = _require_list(data.get("sources", []), "sources")
     if mode != "none" and not raw_sources:
@@ -1396,7 +1402,7 @@ def validate_preference_context(
     }
     raw_source_revisions = _check_revision_coherence(sources_meta, expected_revisions, draft_issues)
 
-    _check_draft_alignment(data, draft=draft, issues=draft_issues)
+    _check_draft_alignment(data, draft_memos=draft_memos, issues=draft_issues)
 
     raw_outcomes, raw_unresolved, maintenance_issues = _check_maintenance_obligations(data)
     source_revisions, outcomes, unresolved_obligations = _sanitize_public_views(

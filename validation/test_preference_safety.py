@@ -17,7 +17,7 @@ from pathlib import Path
 
 from unittest.mock import patch
 
-from budget_tools import cli, preferences, utils
+from budget_tools import cli, preferences, purchases, utils
 from budget_tools.state import REVIEW_FIELDS, StateError, StateStore, TERMS_VERSION
 
 
@@ -936,6 +936,168 @@ class PreferenceSafetyTests(unittest.TestCase):
                         self.assertEqual(out.getvalue(), "")
                         self.assertIn(f"draft.{field}", err.getvalue())
                         self.assertNotIn("Traceback", err.getvalue())
+
+    def test_pre_apply_checks_structure_independently_of_alignment(self) -> None:
+        now = datetime.now(timezone.utc)
+        applicable = _valid_context(checked_at=now)
+        plain = {
+            "schema_version": 1,
+            "mode": "none",
+            "task_kind": "unrelated",
+            "phase": "pre_apply",
+            "checked_at": now.isoformat(),
+        }
+        cases = (
+            ({"workflow": "SYNTH-CANARY", "operation": "unknown"}, "draft.workflow/operation"),
+            ({"workflow": "SYNTH-CANARY", "operation": "update"}, "draft.workflow/operation"),
+            ({"workflow": "category_creation", "operation": "unknown"}, "draft.workflow/operation"),
+            (
+                {"workflow": "receipt_split", "operation": "scheduled_update"},
+                "draft.workflow/operation",
+            ),
+            ({}, "draft.payload"),
+            ({"payload": None}, "draft.payload"),
+            ({"payload": ["SYNTH-CANARY"]}, "draft.payload"),
+            ({"payload": {"subtransactions": [1]}}, "draft.payload.subtransactions"),
+            *(
+                (
+                    {
+                        "workflow": "purchase_batch",
+                        "operation": "purchase_create",
+                        "payload": {"steps": steps},
+                    },
+                    "draft.payload.steps",
+                )
+                for steps in (
+                    [],
+                    ["bad"],
+                    [{"operation": "unknown"}],
+                    [{"operation": "create", "payload": []}],
+                    [{"operation": "delete", "payload": []}],
+                )
+            ),
+        )
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            path = Path(tmp_dir) / "context.json"
+            for index, (fields, message) in enumerate(cases):
+                draft = {
+                    "id": f"00000000-0000-4000-8000-{index:012d}",
+                    "operation": "update",
+                    "created_at": now.isoformat(),
+                    **fields,
+                }
+                store.save_draft(draft)
+                for context in (plain, {**plain, "task_kind": "generic_update"}, applicable):
+                    for alignment in ("omitted", "null", "empty", "populated"):
+                        check = dict(context)
+                        if alignment == "omitted":
+                            check.pop("draft_check", None)
+                        else:
+                            check["draft_check"] = {
+                                "null": None,
+                                "empty": {},
+                                "populated": applicable["draft_check"],
+                            }[alignment]
+                        path.write_text(json.dumps(check))
+                        path.chmod(0o600)
+                        with self.subTest(case=index, mode=check["mode"], alignment=alignment):
+                            with self.assertRaises(preferences.PreferenceValidationError) as cm:
+                                preferences.validate_preference_context(check, draft=draft, now=now)
+                            self.assertIn(message, str(cm.exception))
+                            out, err = io.StringIO(), io.StringIO()
+                            with redirect_stdout(out), redirect_stderr(err):
+                                code = cli.main(
+                                    [
+                                        "preferences",
+                                        "validate",
+                                        "--context",
+                                        str(path),
+                                        "--draft-id",
+                                        draft["id"],
+                                    ],
+                                    store=store,
+                                )
+                            self.assertEqual(code, 1)
+                            self.assertEqual(out.getvalue(), "")
+                            self.assertIn(message, err.getvalue())
+                            self.assertNotIn("Traceback", err.getvalue())
+                            self.assertNotIn("SYNTH-CANARY", err.getvalue())
+
+    def test_preflight_accepts_builder_generated_purchase_shapes(self) -> None:
+        now = datetime.now(timezone.utc)
+        applicable = _valid_context(checked_at=now, prohibited_memo_values=["READ-ONLY-CANARY"])
+        contexts = (
+            applicable,
+            {
+                "schema_version": 1,
+                "mode": "none",
+                "task_kind": "unrelated",
+                "phase": "pre_apply",
+                "checked_at": now.isoformat(),
+            },
+        )
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            for operation in ("purchase_create", "purchase_reconcile", "purchase_adopt"):
+                model = {"id": operation, "plan_id": "plan-1", "units": {"unit": {}}}
+                steps = []
+                if operation != "purchase_adopt":
+                    steps.append(
+                        purchases.child_shape(
+                            "create",
+                            model,
+                            {"date": "2001-01-30", "amount": -1000, "category_id": "cat-1"},
+                        )
+                    )
+                if operation == "purchase_reconcile":
+                    steps.append(
+                        purchases.child_shape(
+                            "observe",
+                            model,
+                            {"memo": "READ-ONLY-CANARY"},
+                            {"id": "tx-1", "date": "2001-01-30", "amount": -1000},
+                        )
+                    )
+                draft = purchases.batch(store, model, operation, steps, {})
+                for context in contexts:
+                    context = {**context, "checked_at": datetime.now(timezone.utc).isoformat()}
+                    with self.subTest(operation=operation, mode=context["mode"]):
+                        report = preferences.validate_preference_context(
+                            context,
+                            draft=store.load_draft(draft["id"]),
+                            now=datetime.now(timezone.utc),
+                        )
+                        self.assertTrue(report["valid"], report["issues"])
+
+    def test_partial_and_nonobject_drafts(self) -> None:
+        now = datetime.now(timezone.utc)
+        context = {
+            "schema_version": 1,
+            "mode": "none",
+            "task_kind": "unrelated",
+            "phase": "draft",
+            "checked_at": now.isoformat(),
+        }
+        for draft in ([], "SYNTH-CANARY", 42):
+            with self.subTest(kind=type(draft)):
+                with self.assertRaisesRegex(preferences.PreferenceValidationError, "draft must"):
+                    preferences.validate_preference_context(context, draft=draft, now=now)
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            store = StateStore(Path(tmp_dir) / "state")
+            draft = {
+                "id": "00000000-0000-4000-8000-000000000012",
+                "operation": "update",
+                "created_at": now.isoformat(),
+            }
+            store.save_draft(draft)
+            self.assertTrue(
+                preferences.validate_preference_context(context, draft=draft, now=now)["valid"]
+            )
+            draft["payload"] = None
+            store.save_draft(draft)
+            with self.assertRaisesRegex(preferences.PreferenceValidationError, "draft.payload"):
+                preferences.validate_preference_context(context, draft=draft, now=now)
 
     def test_low02_malformed_workflow_and_operation_rejected_cleanly(self) -> None:
         canary = "SYNTH-LOW02-CANARY-TOKEN"

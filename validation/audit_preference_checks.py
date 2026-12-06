@@ -39,7 +39,6 @@ def main() -> None:
     orig_revisions = preferences._check_revision_coherence
     orig_draft = preferences._check_draft_alignment
     orig_maintenance = preferences._check_maintenance_obligations
-    orig_extract = preferences._extract_draft_memos
 
     def drop_source_issue(code: str):
         def broken(raw_source, *, index, mode, seen_ids, issues, **kwargs):
@@ -57,8 +56,8 @@ def main() -> None:
         return result
 
     def drop_draft_issue(code: str):
-        def broken(context, *, draft, issues):
-            orig_draft(context, draft=draft, issues=issues)
+        def broken(context, *, draft_memos, issues):
+            orig_draft(context, draft_memos=draft_memos, issues=issues)
             _suppress_issue(issues, code)
 
         return broken
@@ -70,11 +69,6 @@ def main() -> None:
             return outcomes, unresolved, issues
 
         return broken
-
-    def skip_purchase_steps(draft):
-        if draft.get("workflow") == "purchase_batch":
-            return []
-        return orig_extract(draft)
 
     faults = [
         (
@@ -185,8 +179,8 @@ def main() -> None:
         (
             "skip_purchase_batch_step_memo_extraction",
             preferences,
-            "_extract_draft_memos",
-            skip_purchase_steps,
+            "_purchase_step_memos",
+            lambda *args, **kwargs: [],
             SAFETY + "test_h4_inspects_purchase_batch_steps_and_distinguishes_memo_free_and_delete",
         ),
         (
@@ -249,6 +243,13 @@ def main() -> None:
             "_validate_draft_shape_fields",
             lambda draft: (None, "update"),
             SAFETY + "test_draft_shape_validation_runs_without_alignment",
+        ),
+        (
+            "skip_draft_structure_validation",
+            preferences,
+            "_validate_draft_structure",
+            lambda *args, **kwargs: [],
+            SAFETY + "test_pre_apply_checks_structure_independently_of_alignment",
         ),
     ]
 
