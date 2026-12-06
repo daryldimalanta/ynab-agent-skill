@@ -742,9 +742,17 @@ def _extract_payload_memos(
     return [m for m in memos if m]
 
 
+def _validate_draft_shape_fields(draft: dict[str, Any]) -> tuple[str | None, str]:
+    raw_workflow = draft.get("workflow")
+    workflow = (
+        _require_nonempty_str(raw_workflow, "draft.workflow") if raw_workflow is not None else None
+    )
+    operation = _require_nonempty_str(draft.get("operation"), "draft.operation")
+    return workflow, operation
+
+
 def _extract_draft_memos(draft: dict[str, Any]) -> list[str]:
-    workflow = draft.get("workflow")
-    operation = draft.get("operation")
+    workflow, operation = _validate_draft_shape_fields(draft)
 
     if workflow in MEMO_FREE_WORKFLOWS or operation in MEMO_FREE_OPERATIONS:
         return []

@@ -232,6 +232,13 @@ def main() -> None:
             lambda store, draft_id: store.load_draft(draft_id) if draft_id else None,
             CONTRACT + "test_low01_empty_and_malformed_cli_draft_id_rejected",
         ),
+        (
+            "skip_draft_workflow_operation_type_check",
+            preferences,
+            "_validate_draft_shape_fields",
+            lambda draft: (draft.get("workflow"), draft.get("operation")),
+            SAFETY + "test_low02_malformed_workflow_and_operation_rejected_cleanly",
+        ),
     ]
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))

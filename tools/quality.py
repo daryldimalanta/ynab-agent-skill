@@ -24,7 +24,7 @@ MUTATIONS = (
     ("validation.audit_single_category_checks", 5),
     ("validation.audit_scheduled_checks", 18),
     ("validation.audit_category_creation_checks", 12),
-    ("validation.audit_preference_checks", 22),
+    ("validation.audit_preference_checks", 23),
 )
 
 

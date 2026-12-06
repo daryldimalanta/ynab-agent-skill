@@ -50,7 +50,8 @@ def _review_digest(draft: dict[str, Any]) -> str:
     """Checksum reviewed fields; this is not authentication against the same user."""
     reviewed = {field: draft.get(field) for field in REVIEW_FIELDS}
     # Creation learns an ID after the write. Existing targets must never change.
-    if draft.get("operation") not in {"create", "receipt_create"}:
+    operation = draft.get("operation")
+    if not isinstance(operation, str) or operation not in {"create", "receipt_create"}:
         reviewed["transaction_id"] = draft.get("transaction_id")
     raw = json.dumps(reviewed, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

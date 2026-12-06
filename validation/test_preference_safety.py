@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from budget_tools import cli, preferences, utils
-from budget_tools.state import StateError, StateStore, TERMS_VERSION
+from budget_tools.state import REVIEW_FIELDS, StateError, StateStore, TERMS_VERSION
 
 
 def _draft(
@@ -873,3 +874,181 @@ class PreferenceSafetyTests(unittest.TestCase):
                     )
                     with self.assertRaises(preferences.PreferenceValidationError):
                         preferences.validate_preference_context(ctx, draft=malformed, now=now)
+
+    def test_low02_malformed_workflow_and_operation_rejected_cleanly(self) -> None:
+        canary = "SYNTH-LOW02-CANARY-TOKEN"
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            now = datetime.now(timezone.utc)
+            ctx = _valid_context(phase="pre_apply", checked_at=now)
+            ctx_path = root / "ctx.json"
+            ctx_path.write_text(json.dumps(ctx))
+            os.chmod(ctx_path, 0o600)
+
+            def _seal(
+                draft_uuid: str,
+                *,
+                workflow: object = None,
+                include_workflow: bool = True,
+                operation: object = "update",
+                payload: dict[str, object] | None = None,
+            ) -> dict[str, object]:
+                rec: dict[str, object] = {
+                    "id": draft_uuid,
+                    "created_at": (now - timedelta(seconds=5)).isoformat(),
+                    "operation": operation,
+                    "payload": {"memo": "Clean memo"} if payload is None else payload,
+                }
+                if include_workflow:
+                    rec["workflow"] = workflow
+                store.ensure()
+                reviewed = {field: rec.get(field) for field in REVIEW_FIELDS}
+                if not isinstance(operation, str) or operation not in {"create", "receipt_create"}:
+                    reviewed["transaction_id"] = rec.get("transaction_id")
+                raw = json.dumps(reviewed, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                rec["review_digest"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                draft_path = store.draft_path(draft_uuid)
+                draft_path.write_text(json.dumps(rec))
+                os.chmod(draft_path, 0o600)
+                return rec
+
+            malformed_cases: list[tuple[str, dict[str, object]]] = [
+                (
+                    "list_workflow",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000301",
+                        workflow=[canary],
+                        operation="update",
+                    ),
+                ),
+                (
+                    "dict_workflow_with_memo_free_op",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000302",
+                        workflow={"bad": canary},
+                        operation="delete",
+                    ),
+                ),
+                (
+                    "list_operation",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000303",
+                        include_workflow=False,
+                        operation=[canary],
+                    ),
+                ),
+                (
+                    "dict_operation_with_memo_free_workflow",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000304",
+                        workflow="transaction_delete",
+                        operation={"bad": canary},
+                    ),
+                ),
+                (
+                    "empty_workflow_string",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000305",
+                        workflow="   ",
+                        operation="delete",
+                    ),
+                ),
+                (
+                    "empty_operation_string_with_memo_free_workflow",
+                    _seal(
+                        "00000000-0000-4000-8000-000000000306",
+                        workflow="transaction_delete",
+                        operation="",
+                    ),
+                ),
+            ]
+
+            for label, bad_draft in malformed_cases:
+                with self.subTest(case=label):
+                    try:
+                        preferences.validate_preference_context(ctx, draft=bad_draft, now=now)
+                    except preferences.PreferenceValidationError as exc:
+                        self.assertNotIn(canary, str(exc))
+                        self.assertNotIn("Traceback", str(exc))
+                    except TypeError as exc:
+                        self.fail(
+                            f"Unhashable TypeError leaked instead of PreferenceValidationError: {exc}"
+                        )
+                    else:
+                        self.fail(f"Expected PreferenceValidationError for malformed draft {label}")
+
+                    # CLI path must also fail cleanly without traceback or canary reflection
+                    out, err = io.StringIO(), io.StringIO()
+                    try:
+                        with redirect_stdout(out), redirect_stderr(err):
+                            code = cli.main(
+                                [
+                                    "preferences",
+                                    "validate",
+                                    "--context",
+                                    str(ctx_path),
+                                    "--draft-id",
+                                    str(bad_draft["id"]),
+                                ],
+                                store=store,
+                            )
+                    except TypeError as exc:
+                        self.fail(f"CLI leaked TypeError for {label}: {exc}")
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertNotIn("Traceback", err.getvalue())
+                    self.assertNotIn(canary, out.getvalue() + err.getvalue())
+
+            # Positive controls: missing workflow on generic draft, memo-free delete, and legacy split
+            generic_no_wf = _seal(
+                "00000000-0000-4000-8000-000000000311",
+                include_workflow=False,
+                operation="update",
+                payload={"memo": "Clean generic update"},
+            )
+            self.assertTrue(
+                preferences.validate_preference_context(ctx, draft=generic_no_wf, now=now)["valid"]
+            )
+
+            memo_free_delete = _seal(
+                "00000000-0000-4000-8000-000000000312",
+                workflow="transaction_delete",
+                operation="delete",
+                payload={},
+            )
+            self.assertTrue(
+                preferences.validate_preference_context(ctx, draft=memo_free_delete, now=now)[
+                    "valid"
+                ]
+            )
+
+            legacy_split = _seal(
+                "00000000-0000-4000-8000-000000000313",
+                workflow="receipt_split",
+                operation="receipt_split",
+                payload={"memo": "Clean receipt", "subtransactions": [{"memo": "Line 1"}]},
+            )
+            self.assertTrue(
+                preferences.validate_preference_context(ctx, draft=legacy_split, now=now)["valid"]
+            )
+
+            # StateStore.save_draft itself also hashes malformed operation without TypeError
+            saved_list_op: dict[str, object] = {
+                "id": "00000000-0000-4000-8000-000000000314",
+                "created_at": (now - timedelta(seconds=5)).isoformat(),
+                "operation": [canary],
+                "payload": {"memo": "Clean memo"},
+            }
+            store.save_draft(saved_list_op)
+            loaded_list_op = store.load_draft("00000000-0000-4000-8000-000000000314")
+            try:
+                preferences.validate_preference_context(ctx, draft=loaded_list_op, now=now)
+            except preferences.PreferenceValidationError as exc:
+                self.assertNotIn(canary, str(exc))
+            except TypeError as exc:
+                self.fail(
+                    f"Unhashable TypeError leaked instead of PreferenceValidationError: {exc}"
+                )
+            else:
+                self.fail("Expected PreferenceValidationError for saved list operation")
