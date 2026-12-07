@@ -64,7 +64,7 @@ DRAFT_OPERATIONS = {
         {"scheduled_create", "scheduled_update", "scheduled_delete"}
     ),
     "purchase_batch": frozenset({"purchase_create", "purchase_reconcile", "purchase_adopt"}),
-    "purchase_step": _TRANSACTION_OPERATIONS,
+    "purchase_step": _TRANSACTION_OPERATIONS | frozenset({"observe"}),
 }
 _DELETE_OPERATIONS = frozenset({"delete", "scheduled_delete"})
 _INHERITING_OPERATIONS = frozenset({"update", "scheduled_update"})
@@ -748,12 +748,29 @@ def _validate_draft_shape_fields(draft: dict[str, Any]) -> tuple[str | None, str
     return workflow, operation
 
 
-def _inherited_memo_containers(record: dict[str, Any]) -> tuple[Any, ...]:
-    return (
-        record.get("before_detail"),
-        record.get("before_invariants"),
-        record.get("before_summary"),
-    )
+def _supported_draft_operations(workflow: str | None) -> frozenset[str]:
+    return DRAFT_OPERATIONS.get(workflow, frozenset())
+
+
+def _inherited_memo_containers(
+    record: dict[str, Any], *, scope: str = "draft"
+) -> tuple[dict[str, Any] | None, ...]:
+    containers: list[dict[str, Any] | None] = []
+    for field in ("before_detail", "before_invariants", "before_summary"):
+        raw = record.get(field)
+        containers.append(_require_dict(raw, f"{scope}.{field}") if raw is not None else None)
+    return tuple(containers)
+
+
+def _partial_draft_memos(draft: dict[str, Any], *, operation: str) -> list[str]:
+    if operation in _INHERITING_OPERATIONS:
+        return _extract_payload_memos(
+            {},
+            label="draft.payload",
+            allow_inherited=True,
+            inherited_containers=_inherited_memo_containers(draft),
+        )
+    return []
 
 
 def _purchase_step_memos(payload: dict[str, Any], *, operation: str) -> list[str]:
@@ -773,7 +790,9 @@ def _purchase_step_memos(payload: dict[str, Any], *, operation: str) -> list[str
                     step.get("payload"),
                     label=f"{label}.payload",
                     allow_inherited=step_op == "update",
-                    inherited_containers=_inherited_memo_containers(step),
+                    inherited_containers=(
+                        _inherited_memo_containers(step, scope=label) if step_op == "update" else ()
+                    ),
                 )
             )
         elif step_op == "observe" or (step_op == "delete" and "payload" in step):
@@ -786,10 +805,13 @@ def _purchase_step_memos(payload: dict[str, Any], *, operation: str) -> list[str
 def _validate_draft_structure(draft: dict[str, Any], *, phase: str) -> list[str]:
     """Check the reviewed containers used by preflight and collect writable memos."""
     workflow, operation = _validate_draft_shape_fields(draft)
-    if operation not in DRAFT_OPERATIONS.get(workflow, ()):
+    if operation not in _supported_draft_operations(workflow):
         raise PreferenceValidationError("Unsupported draft.workflow/operation combination")
-    if "payload" not in draft and (phase == "draft" or operation in _DELETE_OPERATIONS):
-        return []
+    if "payload" not in draft:
+        if operation in _DELETE_OPERATIONS:
+            return []
+        if phase == "draft":
+            return _partial_draft_memos(draft, operation=operation)
     payload = _require_dict(draft.get("payload"), "draft.payload")
     if workflow == "purchase_batch":
         return _purchase_step_memos(payload, operation=operation)
@@ -801,13 +823,14 @@ def _validate_draft_structure(draft: dict[str, Any], *, phase: str) -> list[str]
         for field in ("name", "category_group_id"):
             _require_nonempty_str(payload.get(field), f"draft.payload.{field}")
         return []
-    if operation in _DELETE_OPERATIONS:
+    if operation in _DELETE_OPERATIONS or operation == "observe":
         return []
+    inheriting = operation in _INHERITING_OPERATIONS
     memos = _extract_payload_memos(
         payload,
         label="draft.payload",
-        allow_inherited=operation in _INHERITING_OPERATIONS,
-        inherited_containers=_inherited_memo_containers(draft),
+        allow_inherited=inheriting,
+        inherited_containers=_inherited_memo_containers(draft) if inheriting else (),
     )
     # Approval on an already matching receipt does not write its memo fields.
     return [] if operation == "receipt_approval" else memos

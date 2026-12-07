@@ -293,6 +293,8 @@
     "treat_empty_draft_id_as_omitted": ["tests.test_preferences.PreferenceValidationTests.test_low01_empty_and_malformed_cli_draft_id_rejected"],
     "skip_draft_workflow_operation_type_check": ["validation.test_preference_safety.PreferenceSafetyTests.test_low02_malformed_workflow_and_operation_rejected_cleanly"],
     "allow_malformed_draft_without_alignment": ["validation.test_preference_safety.PreferenceSafetyTests.test_draft_shape_validation_runs_without_alignment"],
-    "skip_draft_structure_validation": ["validation.test_preference_safety.PreferenceSafetyTests.test_pre_apply_checks_structure_independently_of_alignment"]
+    "skip_draft_structure_validation": ["validation.test_preference_safety.PreferenceSafetyTests.test_pre_apply_checks_structure_independently_of_alignment"],
+    "skip_partial_update_inherited_memos": ["validation.test_preference_safety.PreferenceSafetyTests.test_partial_update_drafts_inspect_retained_before_images"],
+    "reject_materialized_purchase_step_observe": ["validation.test_preference_safety.PreferenceSafetyTests.test_materialized_purchase_step_observe_preflight_and_execution_guards"]
   }
 }

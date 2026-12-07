@@ -251,6 +251,24 @@ def main() -> None:
             lambda *args, **kwargs: [],
             SAFETY + "test_pre_apply_checks_structure_independently_of_alignment",
         ),
+        (
+            "skip_partial_update_inherited_memos",
+            preferences,
+            "_partial_draft_memos",
+            lambda *args, **kwargs: [],
+            SAFETY + "test_partial_update_drafts_inspect_retained_before_images",
+        ),
+        (
+            "reject_materialized_purchase_step_observe",
+            preferences,
+            "_supported_draft_operations",
+            lambda wf: (
+                preferences._TRANSACTION_OPERATIONS
+                if wf == "purchase_step"
+                else preferences.DRAFT_OPERATIONS.get(wf, frozenset())
+            ),
+            SAFETY + "test_materialized_purchase_step_observe_preflight_and_execution_guards",
+        ),
     ]
 
     control = run(list(dict.fromkeys(row[-1] for row in faults)))

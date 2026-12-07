@@ -323,7 +323,7 @@ class QualityTests(unittest.TestCase):
         self.assertIn(("validation.audit_single_category_checks", 5), quality.MUTATIONS)
         self.assertIn(("validation.audit_scheduled_checks", 18), quality.MUTATIONS)
         self.assertIn(("validation.audit_category_creation_checks", 12), quality.MUTATIONS)
-        self.assertIn(("validation.audit_preference_checks", 25), quality.MUTATIONS)
+        self.assertIn(("validation.audit_preference_checks", 27), quality.MUTATIONS)
         report = _successful_report("full")
         self.assertTrue(quality.current(report, "new", "full"))
         report["checks"] = [

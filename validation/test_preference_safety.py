@@ -17,7 +17,14 @@ from pathlib import Path
 
 from unittest.mock import patch
 
-from budget_tools import cli, preferences, purchases, utils
+from budget_tools import (
+    cli,
+    preferences,
+    purchase_workflow,
+    purchases,
+    transaction_workflow,
+    utils,
+)
 from budget_tools.state import REVIEW_FIELDS, StateError, StateStore, TERMS_VERSION
 
 
@@ -1282,3 +1289,534 @@ class PreferenceSafetyTests(unittest.TestCase):
                 )
             else:
                 self.fail("Expected PreferenceValidationError for saved list operation")
+
+    def test_partial_update_drafts_inspect_retained_before_images(self) -> None:
+        canary = "SYNTH-PARTIAL-UPD-CANARY"
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            ctx_path = root / "ctx.json"
+            created = datetime.now(timezone.utc) - timedelta(seconds=10)
+            now = datetime.now(timezone.utc)
+
+            def _write_ctx(payload: dict[str, object]) -> None:
+                ctx_path.write_text(json.dumps(payload))
+                ctx_path.chmod(0o600)
+
+            def _run_cli(draft_id: str) -> tuple[int, str, str]:
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = cli.main(
+                        [
+                            "preferences",
+                            "validate",
+                            "--context",
+                            str(ctx_path),
+                            "--draft-id",
+                            draft_id,
+                        ],
+                        store=store,
+                    )
+                return rc, out.getvalue(), err.getvalue()
+
+            applicable_draft_ctx = _valid_context(
+                phase="draft",
+                checked_at=now,
+                prohibited_memo_values=[canary],
+            )
+            none_draft_ctx: dict[str, object] = {
+                "schema_version": 1,
+                "mode": "none",
+                "task_kind": "generic_update",
+                "phase": "draft",
+                "checked_at": now.isoformat(),
+            }
+
+            # 1. Original failing reproduction: omitted payload + prohibited parent memo + non-list splits
+            repro = {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "operation": "update",
+                "created_at": created.isoformat(),
+                "before_invariants": {
+                    "memo": f"Retained {canary}",
+                    "subtransactions": "NOT-A-LIST",
+                },
+            }
+            store.save_draft(repro)
+            repro_path = store.draft_path(str(repro["id"]))
+            repro_bytes_before = repro_path.read_bytes()
+            loaded_repro = store.load_draft(str(repro["id"]))
+
+            for check_ctx in (
+                applicable_draft_ctx,
+                none_draft_ctx,
+                {**none_draft_ctx, "draft_check": None},
+            ):
+                _write_ctx(check_ctx)
+                with self.assertRaisesRegex(
+                    preferences.PreferenceValidationError,
+                    r"draft\.payload\.inherited\.subtransactions",
+                ) as cm:
+                    preferences.validate_preference_context(check_ctx, draft=loaded_repro, now=now)
+                self.assertNotIn(canary, str(cm.exception))
+                rc, out_s, err_s = _run_cli(str(repro["id"]))
+                self.assertEqual(rc, 1)
+                self.assertEqual(out_s, "")
+                self.assertNotIn("Traceback", err_s)
+                self.assertNotIn(canary, err_s)
+            self.assertEqual(repro_path.read_bytes(), repro_bytes_before)
+
+            # 2. Structural errors isolated: malformed splits alone, malformed memo type, bad row,
+            #    bad deleted flag, and non-object before-image containers (even without draft_check)
+            structural_cases: tuple[tuple[dict[str, object], str], ...] = (
+                (
+                    {"before_invariants": {"subtransactions": "NOT-A-LIST"}},
+                    r"draft\.payload\.inherited\.subtransactions",
+                ),
+                (
+                    {"before_invariants": {"memo": 999}},
+                    r"draft\.payload\.inherited\.memo",
+                ),
+                (
+                    {"before_invariants": {"subtransactions": [canary]}},
+                    r"draft\.payload\.inherited\.subtransactions\[0\]",
+                ),
+                (
+                    {"before_invariants": {"subtransactions": [{"memo": "ok", "deleted": "no"}]}},
+                    r"draft\.payload\.inherited\.subtransactions\[0\]\.deleted",
+                ),
+                ({"before_detail": [canary]}, r"draft\.before_detail"),
+                ({"before_invariants": canary}, r"draft\.before_invariants"),
+                ({"before_summary": 123}, r"draft\.before_summary"),
+                (
+                    {"payload": {"flag_color": "blue"}, "before_invariants": [canary]},
+                    r"draft\.before_invariants",
+                ),
+            )
+            for idx, (extra_fields, expected_pattern) in enumerate(structural_cases, start=2):
+                bad_rec: dict[str, object] = {
+                    "id": f"00000000-0000-4000-8000-0000000005{idx:02d}",
+                    "operation": "update",
+                    "created_at": created.isoformat(),
+                    **extra_fields,
+                }
+                store.save_draft(bad_rec)
+                loaded_bad = store.load_draft(str(bad_rec["id"]))
+                for ctx_variant in (none_draft_ctx, applicable_draft_ctx):
+                    with self.subTest(case=idx, mode=ctx_variant["mode"]):
+                        _write_ctx(ctx_variant)
+                        with self.assertRaisesRegex(
+                            preferences.PreferenceValidationError, expected_pattern
+                        ) as cm:
+                            preferences.validate_preference_context(
+                                ctx_variant, draft=loaded_bad, now=now
+                            )
+                        self.assertNotIn(canary, str(cm.exception))
+                        rc, out_s, err_s = _run_cli(str(bad_rec["id"]))
+                        self.assertEqual(rc, 1)
+                        self.assertEqual(out_s, "")
+                        self.assertNotIn(canary, err_s)
+
+            # 3. Well-formed splits across supported inheriting update workflow/operation pairs:
+            #    prohibited parent memo vs prohibited active split vs clean/deleted/shadowed controls
+            inheriting_pairs: tuple[tuple[str | None, str], ...] = (
+                (None, "update"),
+                ("transactions", "update"),
+                ("scheduled_transactions", "scheduled_update"),
+                ("purchase_step", "update"),
+            )
+            seq = 20
+            for wf, op in inheriting_pairs:
+                for kind, before_fields, expect_ready in (
+                    (
+                        "prohibited_parent",
+                        {
+                            "before_invariants": {
+                                "memo": f"Parent {canary}",
+                                "subtransactions": [{"memo": "Clean split", "deleted": False}],
+                            }
+                        },
+                        False,
+                    ),
+                    (
+                        "prohibited_active_split",
+                        {
+                            "before_invariants": {
+                                "memo": "Clean parent",
+                                "subtransactions": [{"memo": f"Split {canary}", "deleted": False}],
+                            }
+                        },
+                        False,
+                    ),
+                    (
+                        "deleted_split_ignored_and_clean_retained",
+                        {
+                            "before_invariants": {
+                                "memo": "Clean parent",
+                                "subtransactions": [
+                                    {"memo": f"Deleted {canary}", "deleted": True},
+                                    {"memo": "Active clean", "deleted": False},
+                                ],
+                            }
+                        },
+                        True,
+                    ),
+                    (
+                        "shadowed_stale_container_not_merged",
+                        {
+                            "before_detail": {
+                                "memo": "Higher-priority clean",
+                                "subtransactions": [{"memo": "Fresh clean", "deleted": False}],
+                            },
+                            "before_invariants": {
+                                "memo": f"Shadowed {canary}",
+                                "subtransactions": [
+                                    {"memo": f"Shadowed split {canary}", "deleted": False}
+                                ],
+                            },
+                            "before_summary": {"memo": f"Summary {canary}"},
+                        },
+                        True,
+                    ),
+                    (
+                        "explicit_null_clear_in_higher_priority_container",
+                        {
+                            "before_detail": {"memo": None, "subtransactions": None},
+                            "before_summary": {"memo": f"Cleared {canary}"},
+                        },
+                        True,
+                    ),
+                    ("absent_before_images", {}, True),
+                ):
+                    seq += 1
+                    rec: dict[str, object] = {
+                        "id": f"00000000-0000-4000-8000-0000000005{seq:02d}",
+                        "operation": op,
+                        "created_at": created.isoformat(),
+                        **before_fields,
+                    }
+                    if wf is not None:
+                        rec["workflow"] = wf
+                    store.save_draft(rec)
+                    rec_path = store.draft_path(str(rec["id"]))
+                    before_disk = rec_path.read_bytes()
+                    loaded = store.load_draft(str(rec["id"]))
+                    with self.subTest(wf=wf, op=op, kind=kind):
+                        _write_ctx(applicable_draft_ctx)
+                        rep = preferences.validate_preference_context(
+                            applicable_draft_ctx, draft=loaded, now=now
+                        )
+                        self.assertEqual(rep["draft_ready"], expect_ready, rep["issues"])
+                        self.assertEqual(rep["valid"], expect_ready, rep["issues"])
+                        if not expect_ready:
+                            self.assertEqual(rep["issues"][0]["code"], "prohibited_memo_value")
+                        self.assertNotIn(canary, json.dumps(rep))
+                        rc, out_s, err_s = _run_cli(str(rec["id"]))
+                        self.assertEqual(rc, 0 if expect_ready else 1)
+                        self.assertNotIn(canary, out_s + err_s)
+
+                        # When prohibited rules are unconfigured (mode="none"), well-formed records pass
+                        _write_ctx(none_draft_ctx)
+                        rep_none = preferences.validate_preference_context(
+                            none_draft_ctx, draft=loaded, now=now
+                        )
+                        self.assertTrue(rep_none["valid"])
+                        self.assertEqual(rec_path.read_bytes(), before_disk)
+
+            # 4. Omitted update payload in pre_apply still fails; explicit null/str/list payloads fail;
+            #    delete-only before-image with canary is never treated as a proposed write.
+            pre_apply_ctx = _valid_context(
+                phase="pre_apply", checked_at=now, prohibited_memo_values=[canary]
+            )
+            partial_for_pre = store.load_draft("00000000-0000-4000-8000-000000000523")
+            with self.assertRaisesRegex(preferences.PreferenceValidationError, r"draft\.payload"):
+                preferences.validate_preference_context(
+                    pre_apply_ctx, draft=partial_for_pre, now=now
+                )
+
+            for idx_bad_p, bad_p in enumerate((None, canary, [canary]), start=80):
+                bad_p_rec: dict[str, object] = {
+                    "id": f"00000000-0000-4000-8000-0000000005{idx_bad_p:02d}",
+                    "operation": "update",
+                    "created_at": created.isoformat(),
+                    "payload": bad_p,
+                }
+                store.save_draft(bad_p_rec)
+                with self.assertRaisesRegex(
+                    preferences.PreferenceValidationError, r"draft\.payload"
+                ) as cm:
+                    preferences.validate_preference_context(
+                        applicable_draft_ctx,
+                        draft=store.load_draft(str(bad_p_rec["id"])),
+                        now=now,
+                    )
+                self.assertNotIn(canary, str(cm.exception))
+
+            del_draft: dict[str, object] = {
+                "id": "00000000-0000-4000-8000-000000000590",
+                "workflow": "transaction_delete",
+                "operation": "delete",
+                "created_at": created.isoformat(),
+                "before_detail": {"memo": f"Deleted {canary}"},
+                "before_invariants": {"memo": f"Deleted {canary}"},
+            }
+            store.save_draft(del_draft)
+            self.assertTrue(
+                preferences.validate_preference_context(
+                    pre_apply_ctx, draft=store.load_draft(str(del_draft["id"])), now=now
+                )["valid"]
+            )
+
+    def test_materialized_purchase_step_observe_preflight_and_execution_guards(self) -> None:
+        obs_canary = "SYNTH-OBS-READONLY-CANARY"
+        write_canary = "SYNTH-WRITABLE-STEP-CANARY"
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp_dir:
+            root = Path(tmp_dir)
+            store = StateStore(root / "state")
+            store.save_config({"terms_acknowledged_version": TERMS_VERSION, "plan_id": "plan-1"})
+            ctx_path = root / "ctx.json"
+
+            model = {
+                "id": "00000000-0000-4000-8000-000000000600",
+                "plan_id": "plan-1",
+                "account_id": "acc-1",
+                "units": {"u1": {}},
+            }
+            snapshot = {
+                "id": "tx-obs-1",
+                "account_id": "acc-1",
+                "date": "2001-01-30",
+                "amount": -1000,
+                "payee_id": "payee-1",
+                "category_id": "cat-1",
+                "memo": f"Existing {obs_canary}",
+                "cleared": "cleared",
+                "approved": True,
+                "deleted": False,
+                "subtransactions": [],
+            }
+            obs_step = purchases.child_shape(
+                "observe", model, {"memo": f"Existing {obs_canary}"}, snapshot
+            )
+            create_step = purchases.child_shape(
+                "create",
+                model,
+                {
+                    "account_id": "acc-1",
+                    "date": "2001-01-31",
+                    "amount": -2000,
+                    "category_id": "cat-1",
+                    "memo": "Clean pending estimate",
+                },
+            )
+            parent = purchases.batch(
+                store, model, "purchase_reconcile", [obs_step, create_step], {}
+            )
+            materialized_obs = purchase_workflow.ensure_child(store, parent, obs_step)
+            materialized_create = purchase_workflow.ensure_child(store, parent, create_step)
+            reloaded_obs = store.load_draft(str(materialized_obs["id"]))
+            self.assertEqual(reloaded_obs["workflow"], "purchase_step")
+            self.assertEqual(reloaded_obs["operation"], "observe")
+
+            now = datetime.now(timezone.utc)
+            for phase in ("draft", "pre_apply"):
+                applicable = _valid_context(
+                    phase=phase,
+                    checked_at=now,
+                    prohibited_memo_values=[obs_canary, write_canary],
+                )
+                plain: dict[str, object] = {
+                    "schema_version": 1,
+                    "mode": "none",
+                    "task_kind": "unrelated",
+                    "phase": phase,
+                    "checked_at": now.isoformat(),
+                }
+                # Parent batch passes
+                parent_rep = preferences.validate_preference_context(
+                    applicable, draft=store.load_draft(str(parent["id"])), now=now
+                )
+                self.assertTrue(parent_rep["valid"], parent_rep["issues"])
+
+                # Materialized standalone purchase_step observe child passes API and CLI in both phases
+                for check_ctx in (applicable, plain):
+                    ctx_path.write_text(json.dumps(check_ctx))
+                    ctx_path.chmod(0o600)
+                    with self.subTest(phase=phase, mode=check_ctx["mode"]):
+                        try:
+                            child_rep = preferences.validate_preference_context(
+                                check_ctx, draft=reloaded_obs, now=now
+                            )
+                        except preferences.PreferenceValidationError as exc:
+                            self.fail(
+                                f"Valid materialized purchase_step observe child failed: {exc}"
+                            )
+                        self.assertTrue(child_rep["valid"], child_rep["issues"])
+                        self.assertTrue(child_rep["draft_ready"])
+                        self.assertNotIn(obs_canary, json.dumps(child_rep))
+
+                        out, err = io.StringIO(), io.StringIO()
+                        with redirect_stdout(out), redirect_stderr(err):
+                            rc = cli.main(
+                                [
+                                    "preferences",
+                                    "validate",
+                                    "--context",
+                                    str(ctx_path),
+                                    "--draft-id",
+                                    str(reloaded_obs["id"]),
+                                ],
+                                store=store,
+                            )
+                        self.assertEqual(rc, 0, err.getvalue())
+
+                # Context's own proposed_memos still undergo normal prohibited-value checks
+                dirty_ctx = _valid_context(
+                    phase=phase,
+                    checked_at=now,
+                    prohibited_memo_values=[obs_canary],
+                )
+                dirty_dc = dict(dirty_ctx["draft_check"])  # type: ignore[arg-type]
+                dirty_dc["proposed_memos"] = [f"Proposed {obs_canary}"]
+                dirty_ctx["draft_check"] = dirty_dc
+                try:
+                    dirty_rep = preferences.validate_preference_context(
+                        dirty_ctx, draft=reloaded_obs, now=now
+                    )
+                except preferences.PreferenceValidationError as exc:
+                    self.fail(f"Valid materialized purchase_step observe child failed: {exc}")
+                self.assertFalse(dirty_rep["draft_ready"])
+                self.assertEqual(dirty_rep["issues"][0]["code"], "prohibited_memo_value")
+
+            # Mixed parent batch with an observe step and a dirty writable step still flags writable memo
+            dirty_write_step = purchases.child_shape(
+                "create",
+                model,
+                {
+                    "account_id": "acc-1",
+                    "date": "2001-01-31",
+                    "amount": -2000,
+                    "category_id": "cat-1",
+                    "memo": f"Writable {write_canary}",
+                },
+            )
+            mixed_model = {
+                "id": "00000000-0000-4000-8000-000000000601",
+                "plan_id": "plan-1",
+                "account_id": "acc-1",
+                "units": {"u1": {}},
+            }
+            mixed_parent = purchases.batch(
+                store, mixed_model, "purchase_reconcile", [obs_step, dirty_write_step], {}
+            )
+            fresh_now = datetime.now(timezone.utc)
+            mixed_ctx = _valid_context(
+                phase="pre_apply",
+                checked_at=fresh_now,
+                prohibited_memo_values=[obs_canary, write_canary],
+            )
+            mixed_rep = preferences.validate_preference_context(
+                mixed_ctx, draft=store.load_draft(str(mixed_parent["id"])), now=fresh_now
+            )
+            self.assertFalse(mixed_rep["draft_ready"])
+            self.assertEqual(mixed_rep["issues"][0]["code"], "prohibited_memo_value")
+
+            # Missing payload in pre_apply and malformed payloads on purchase_step observe fail
+            created_ts = (fresh_now - timedelta(seconds=5)).isoformat()
+            no_payload_obs: dict[str, object] = {
+                "id": "00000000-0000-4000-8000-000000000610",
+                "workflow": "purchase_step",
+                "operation": "observe",
+                "created_at": created_ts,
+            }
+            store.save_draft(no_payload_obs)
+            with self.assertRaisesRegex(preferences.PreferenceValidationError, r"draft\.payload"):
+                preferences.validate_preference_context(
+                    mixed_ctx, draft=store.load_draft(str(no_payload_obs["id"])), now=fresh_now
+                )
+            for idx_p, bad_p in enumerate((None, [obs_canary], obs_canary, 42), start=11):
+                bad_obs: dict[str, object] = {
+                    "id": f"00000000-0000-4000-8000-0000000006{idx_p:02d}",
+                    "workflow": "purchase_step",
+                    "operation": "observe",
+                    "created_at": created_ts,
+                    "payload": bad_p,
+                }
+                store.save_draft(bad_obs)
+                for ph in ("draft", "pre_apply"):
+                    ph_ctx = _valid_context(phase=ph, checked_at=fresh_now)
+                    with self.assertRaisesRegex(
+                        preferences.PreferenceValidationError, r"draft\.payload"
+                    ) as cm:
+                        preferences.validate_preference_context(
+                            ph_ctx, draft=store.load_draft(str(bad_obs["id"])), now=fresh_now
+                        )
+                    self.assertNotIn(obs_canary, str(cm.exception))
+
+            # Generic, transactions, receipt, purchase_batch, and unknown workflows with observe fail
+            for idx_wf, bad_wf in enumerate(
+                (None, "transactions", "receipt_split", "purchase_batch", "unknown_wf"), start=20
+            ):
+                bad_wf_rec: dict[str, object] = {
+                    "id": f"00000000-0000-4000-8000-0000000006{idx_wf:02d}",
+                    "operation": "observe",
+                    "created_at": created_ts,
+                    "payload": {},
+                }
+                if bad_wf is not None:
+                    bad_wf_rec["workflow"] = bad_wf
+                store.save_draft(bad_wf_rec)
+                with self.assertRaisesRegex(
+                    preferences.PreferenceValidationError, r"draft\.workflow/operation"
+                ):
+                    preferences.validate_preference_context(
+                        mixed_ctx, draft=store.load_draft(str(bad_wf_rec["id"])), now=fresh_now
+                    )
+
+            # Direct child execution, resume, and reconcile remain strictly blocked before any transport call
+            transport_calls: list[str] = []
+
+            def forbidden_client() -> object:
+                transport_calls.append("client_created")
+                raise AssertionError("Transport client must never be constructed")
+
+            for command in ("apply", "resume", "reconcile"):
+                with self.assertRaisesRegex(
+                    preferences.CliError, "Not a supported transaction draft"
+                ):
+                    transaction_workflow.execute(
+                        store,
+                        str(reloaded_obs["id"]),
+                        command=command,
+                        confirm=str(reloaded_obs["id"]),
+                        client_factory=forbidden_client,  # type: ignore[arg-type]
+                    )
+                cli_args = ["drafts", command, str(reloaded_obs["id"])]
+                if command in {"apply", "resume"}:
+                    cli_args.extend(["--confirm", str(reloaded_obs["id"])])
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(utils, "_client", side_effect=forbidden_client),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    rc = cli.main(cli_args, store=store)
+                self.assertEqual(rc, 1)
+
+            with self.assertRaisesRegex(
+                preferences.CliError, "Purchase child drafts cannot execute directly"
+            ):
+                purchase_workflow.require_step_authority(
+                    store, store.load_draft(str(materialized_create["id"]))
+                )
+            with self.assertRaisesRegex(
+                preferences.CliError, "Purchase child drafts cannot execute directly"
+            ):
+                transaction_workflow.execute(
+                    store,
+                    str(materialized_create["id"]),
+                    command="apply",
+                    confirm=str(materialized_create["id"]),
+                    client_factory=forbidden_client,  # type: ignore[arg-type]
+                )
+            self.assertEqual(transport_calls, [])
