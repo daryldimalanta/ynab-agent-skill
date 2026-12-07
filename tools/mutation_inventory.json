@@ -232,6 +232,9 @@
     "force_single_category_purchase_split": ["tests.test_purchases.PurchaseTests.test_same_category_draft_payload_has_direct_category"],
     "ignore_regular_parent_category": ["tests.test_single_category.SingleCategoryReceiptTests.test_wrong_category_or_unexpected_split_blocks_approval"],
     "ignore_unexpected_split_rows": ["tests.test_single_category.SingleCategoryReceiptTests.test_wrong_category_or_unexpected_split_blocks_approval"],
+    "ignore_same_category_split_opt_in": ["tests.test_single_category.SingleCategoryReceiptTests.test_preserve_same_category_split_and_verify_before_approval"],
+    "allow_inconsistent_same_category_split_intent": ["tests.test_single_category.SingleCategoryReceiptTests.test_sealed_preservation_requires_matching_intent_and_rows"],
+    "allow_same_category_purchase_split_at_apply": ["tests.test_purchases.PurchaseTests.test_legacy_pending_same_category_purchase_split_requires_fresh_batch"],
     "allow_obsolete_single_category_split": ["tests.test_single_category.SingleCategoryReceiptTests.test_legacy_pending_single_category_split_needs_fresh_review_but_reconcile_uses_original_payload"]
   },
   "validation.audit_scheduled_checks": {

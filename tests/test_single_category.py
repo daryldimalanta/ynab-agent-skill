@@ -97,9 +97,12 @@ class SingleCategoryReceiptTests(OfflineCase):
         return self.ok("drafts", "apply", draft["id"], "--confirm", draft["id"])
 
     def create(self, *, refund=False):
+        return self.ok(*self.create_args(refund=refund))
+
+    def create_args(self, *, refund=False):
         self.value["transaction_id"] = None
         self.save_proposal()
-        return self.ok(
+        return (
             "transactions",
             "draft-receipt-create",
             "--account",
@@ -127,6 +130,249 @@ class SingleCategoryReceiptTests(OfflineCase):
         self.assertEqual(code, 1)
         self.assertIn("draft-receipt-categorize", error)
         self.assertEqual(self.server.writes(), [])
+
+    def preserve_proposal(self):
+        self.value.update(version=2, preserve_split_structure=True, parent_memo=None)
+        self.value["expected"]["amount_milliunits"] = -60000
+        self.server.records[contract.TX]["amount"] = -60000
+        self.value["receipt"].update(total="60.00", components=[], tenders=[])
+        self.value["allocations"] = [
+            dict(row, amount=amount, memo=memo, evidence="Synthetic invoice line")
+            for row, amount, memo in zip(
+                [*self.value["allocations"], self.value["allocations"][0]],
+                ["25.00", "20.00", "15.00"],
+                ["Service A", "Service B", "Service C"],
+                strict=True,
+            )
+        ]
+
+    def split_draft(self):
+        self.save_proposal()
+        return self.ok(
+            "transactions", "draft-receipt-split", contract.TX, "--proposal", str(self.path)
+        )
+
+    def test_preserve_same_category_split_and_verify_before_approval(self):
+        self.preserve_proposal()
+        self.save_proposal()
+        assessment = self.ok(
+            "transactions", "assess-receipt", contract.TX, "--proposal", str(self.path)
+        )
+        self.assertEqual(assessment["route"], "draft_split_available")
+        self.assertEqual(assessment["next_command"], "transactions draft-receipt-split")
+        self.assertIs(assessment["proposal"]["preserve_split_structure"], True)
+        self.assertEqual(
+            self.run_cli(
+                "transactions",
+                "draft-receipt-categorize",
+                contract.TX,
+                "--proposal",
+                str(self.path),
+            )[0],
+            1,
+        )
+        draft = self.split_draft()
+        self.assertEqual(draft["summary"]["transaction_shape"], "split")
+        self.assertEqual(draft["summary"]["category_count"], 1)
+        self.assertEqual(draft["summary"]["allocation_count"], 3)
+        for section in ("summary", "changes", "receipt_review"):
+            self.assertIs(draft[section]["preserve_split_structure"], True)
+        self.assertEqual(self.server.writes(), [])
+        self.assertEqual(self.apply(draft)["stage"], "verified_approval")
+        rows = [
+            {"category_id": contract.FOOD, "amount": amount, "memo": memo}
+            for amount, memo in [
+                (-25000, "Service A"),
+                (-20000, "Service B"),
+                (-15000, "Service C"),
+            ]
+        ]
+        first, second = self.server.writes()
+        self.assertEqual(
+            first[3],
+            {
+                "transaction": {
+                    "category_id": None,
+                    "memo": "Keep invoice note",
+                    "approved": False,
+                    "subtransactions": rows,
+                }
+            },
+        )
+        self.assertEqual(second[3], {"transaction": {"approved": True}})
+        self.assertTrue(
+            any(
+                call[0] == "GET"
+                for call in self.server.calls[
+                    self.server.calls.index(first) + 1 : self.server.calls.index(second)
+                ]
+            )
+        )
+        persisted = self.server.records[contract.TX]["subtransactions"]
+        self.assertCountEqual([{key: row[key] for key in rows[0]} for row in persisted], rows)
+
+    def test_preservation_requires_valid_version_shape_and_evidence(self):
+        self.preserve_proposal()
+        baseline = copy.deepcopy(self.value)
+        for label, change, message in [
+            ("old version", lambda v: v.update(version=1), "requires proposal version 2"),
+            ("null", lambda v: v.update(preserve_split_structure=None), "true or false"),
+            ("integer", lambda v: v.update(preserve_split_structure=1), "true or false"),
+            ("string", lambda v: v.update(preserve_split_structure="true"), "true or false"),
+            ("array", lambda v: v.update(preserve_split_structure=[]), "true or false"),
+            ("object", lambda v: v.update(preserve_split_structure={}), "true or false"),
+            (
+                "one row",
+                lambda v: v.update(allocations=[dict(v["allocations"][0], amount="60.00")]),
+                "at least two",
+            ),
+            (
+                "multiple IDs",
+                lambda v: v["allocations"][1].update(category=contract.SUPPLIES),
+                "one resolved category",
+            ),
+            ("unbalanced", lambda v: v["allocations"][1].update(amount="10.00"), "reconcile"),
+            ("no evidence", lambda v: v["allocations"][1].update(evidence=" "), "non-empty"),
+        ]:
+            with self.subTest(label=label):
+                self.value = copy.deepcopy(baseline)
+                change(self.value)
+                self.save_proposal()
+                code, _, error = self.run_cli(
+                    "transactions", "assess-receipt", contract.TX, "--proposal", str(self.path)
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(message, error)
+        self.value = baseline
+        self.value["preserve_split_structure"] = False
+        self.assertEqual(self.draft()["summary"]["transaction_shape"], "regular")
+        self.value = baseline
+        self.value["preserve_split_structure"] = True
+        with patch("budget_tools.transactions._resolve_category", return_value={"id": None}):
+            self.save_proposal()
+            code, _, error = self.run_cli(
+                "transactions", "assess-receipt", contract.TX, "--proposal", str(self.path)
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("one resolved category", error)
+        self.assertEqual(self.server.writes(), [])
+
+    def test_preservation_is_unavailable_for_creation_and_protected_targets(self):
+        self.preserve_proposal()
+        self.save_proposal()
+        self.server.records[contract.TX]["approved"] = True
+        code, _, error = self.run_cli(
+            "transactions", "draft-receipt-split", contract.TX, "--proposal", str(self.path)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("unapproved", error)
+        self.value["expected"]["amount_milliunits"] = -28800
+        code, _, error = self.run_cli(*self.create_args())
+        self.assertEqual(code, 1)
+        self.assertIn("requires an existing transaction", error)
+        self.assertEqual(self.server.writes(), [])
+
+    def test_sealed_preservation_requires_matching_intent_and_rows(self):
+        self.preserve_proposal()
+        original = self.split_draft()
+        for change in (
+            lambda draft: draft["summary"].pop("preserve_split_structure"),
+            lambda draft: draft["changes"].update(preserve_split_structure=False),
+            lambda draft: draft["payload"]["subtransactions"][0].update(memo="Different"),
+        ):
+            stored = self.store.load_draft(original["id"])
+            stored.pop("review_digest")
+            stored["id"] = str(uuid.uuid4())
+            change(stored)
+            self.store.save_draft(stored)
+            code, _, message = self.run_cli(
+                "drafts", "apply", stored["id"], "--confirm", stored["id"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("matching reviewed conversion draft", message)
+            self.assertEqual(self.server.writes(), [])
+
+    def test_preservation_marker_cannot_be_added_after_sealing(self):
+        original = self.draft()
+        path = self.store.draft_path(original["id"])
+        stored = json.loads(path.read_text())
+        for key in ("changes", "summary", "proposal"):
+            stored[key]["preserve_split_structure"] = True
+        path.write_text(json.dumps(stored))
+        code, _, error = self.run_cli(
+            "drafts", "apply", original["id"], "--confirm", original["id"]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Reviewed draft content changed", error)
+        self.assertEqual(self.server.writes(), [])
+
+    def test_balanced_corrupt_preserved_rows_block_approval(self):
+        self.preserve_proposal()
+        baseline = copy.deepcopy(self.server.records[contract.TX])
+
+        def merge(rows):
+            rows[0]["amount"] += rows.pop()["amount"]
+
+        def redistribute(rows):
+            rows[0]["amount"] += 1000
+            rows[1]["amount"] -= 1000
+
+        def duplicate(rows):
+            rows[0]["amount"] -= 15000
+            rows.append(copy.deepcopy(rows[-1]))
+
+        for corrupt in (merge, redistribute, duplicate, lambda rows: rows[0].update(memo="Other")):
+            with self.subTest(corrupt=corrupt.__name__):
+                self.server.corrupt = lambda record: corrupt(record["subtransactions"])
+                count = len(self.server.writes())
+                result = self.apply(self.split_draft())
+                self.assertEqual(result["stage"], "categorization_verification_failed")
+                self.assertFalse(self.server.records[contract.TX]["approved"])
+                self.assertEqual(len(self.server.writes()), count + 1)
+                self.server.records[contract.TX] = copy.deepcopy(baseline)
+
+    def test_preserved_split_recovers_without_replaying_and_checks_row_multiplicity(self):
+        self.preserve_proposal()
+        self.value["allocations"][1].update(amount="15.00", memo="Service C")
+        self.value["allocations"][0]["amount"] = "30.00"
+        draft = self.split_draft()
+        self.server.lose_write = True
+        self.assertEqual(
+            self.run_cli("drafts", "apply", draft["id"], "--confirm", draft["id"])[0], 1
+        )
+        self.server.lose_write = False
+        self.assertEqual(len(self.server.writes()), 1)
+        self.assertEqual(self.ok("drafts", "reconcile", draft["id"])["status"], "approval_pending")
+        self.assertEqual(
+            self.ok("drafts", "resume", draft["id"], "--confirm", draft["id"])["stage"],
+            "verified_approval",
+        )
+        self.assertEqual(len(self.server.writes()), 2)
+        self.assertEqual(self.server.writes()[1][3], {"transaction": {"approved": True}})
+
+    def test_preserved_existing_split_is_assessed_and_never_rewritten(self):
+        self.preserve_proposal()
+        first = self.split_draft()
+        self.server.records[contract.TX].update(self.store.load_draft(first["id"])["payload"])
+        self.assertEqual(
+            self.ok("transactions", "assess-receipt", contract.TX, "--proposal", str(self.path))[
+                "route"
+            ],
+            "existing_split_matches",
+        )
+        self.assertEqual(
+            self.run_cli(
+                "transactions", "draft-receipt-split", contract.TX, "--proposal", str(self.path)
+            )[0],
+            1,
+        )
+        approval = self.ok(
+            "transactions", "draft-receipt-approval", contract.TX, "--proposal", str(self.path)
+        )
+        self.assertEqual(self.apply(approval)["stage"], "verified_approval")
+        self.assertEqual(
+            [row[3] for row in self.server.writes()], [{"transaction": {"approved": True}}]
+        )
 
     def test_multiple_items_one_category_exact_payload_and_separate_approval(self):
         before = copy.deepcopy(self.server.records[contract.TX])

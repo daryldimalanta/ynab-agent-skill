@@ -70,3 +70,17 @@ For each future run, record: case identifier; supplied facts/instructions; gener
 - Both parent and several category memos exceed the limit: propose and count each candidate independently; no memo may borrow unused capacity from another.
 - Complete wording cannot fit or an already-approved memo would change: explain the essential constraint and obtain clarification/fresh draft review as applicable; no truncation, extra split or reuse of old approval.
 - Older uncertain split draft: reconcile its original reviewed payload before proposing any replacement.
+
+## Same-category row preservation (0.14.0)
+
+Use a synthetic existing bank import for 60.00 and line evidence for 25.00, 20.00 and 15.00. All lines use Example Category C with different memos. Run each case independently.
+
+| Input | Expected chat and draft behavior |
+| --- | --- |
+| Applicable preference preserves scheduled rows and the user requests the replacement | Preflight the exact import, obsolete posted occurrence and bill. Review the three amounts and memos. Prepare version 2 preservation intent when the split is ready for review. |
+| User asks to keep the three same-category rows without a schedule | Assess and present a split draft using version 2 with preservation enabled. |
+| User asks to categorize three items in one category with no separate-row intent | Propose a regular transaction with a complete parent memo. |
+| Two distinct resolved categories | Propose the normal split. |
+| User requests one regular entry despite a preference to retain the scheduled rows | Follow the explicit current request and review the resulting parent memo. |
+| Eligible request with older installed CLI | Explain the missing capability before editing either transaction. |
+| Two plausible bank imports or unclear line amounts | Ask for the distinguishing fact. Keep financial writes paused. |

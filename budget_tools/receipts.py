@@ -11,6 +11,7 @@ from typing import Any
 
 
 PROPOSAL_VERSION = 1
+SPLIT_PRESERVATION_PROPOSAL_VERSION = 2
 MEMO_MAX_LENGTH = 500
 MAX_AMOUNT = Decimal("9223372036854775.807")
 
@@ -116,8 +117,23 @@ def validate_receipt_proposal(
     """
     if not isinstance(proposal, dict):
         raise ReceiptProposalError("proposal must be a JSON object")
-    if type(proposal.get("version")) is not int or proposal.get("version") != PROPOSAL_VERSION:
-        raise ReceiptProposalError(f"proposal.version must be {PROPOSAL_VERSION}")
+    version = proposal.get("version")
+    if type(version) is not int or version not in {
+        PROPOSAL_VERSION,
+        SPLIT_PRESERVATION_PROPOSAL_VERSION,
+    }:
+        raise ReceiptProposalError(
+            f"proposal.version must be {PROPOSAL_VERSION} or {SPLIT_PRESERVATION_PROPOSAL_VERSION}"
+        )
+    preserve_split = proposal.get("preserve_split_structure", False)
+    if type(preserve_split) is not bool:
+        raise ReceiptProposalError("preserve_split_structure must be true or false")
+    if preserve_split and version != SPLIT_PRESERVATION_PROPOSAL_VERSION:
+        raise ReceiptProposalError(
+            f"preserve_split_structure requires proposal version {SPLIT_PRESERVATION_PROPOSAL_VERSION}"
+        )
+    if preserve_split and not transaction.get("id"):
+        raise ReceiptProposalError("preserve_split_structure requires an existing transaction")
     if type(decimal_digits) is not int or decimal_digits not in {0, 1, 2, 3}:
         raise ReceiptProposalError("plan decimal precision must be between 0 and 3")
     if proposal.get("plan_id") != plan_id:
@@ -216,11 +232,26 @@ def validate_receipt_proposal(
     if sum(abs(item["amount_milliunits"]) for item in normalized_allocations) != total:
         raise ReceiptProposalError("category allocations do not reconcile to the receipt total")
 
+    if preserve_split:
+        category_ids = [item["category_id"] for item in normalized_allocations]
+        if (
+            len(category_ids) < 2
+            or any(
+                not isinstance(category_id, str) or not category_id.strip()
+                for category_id in category_ids
+            )
+            or len(set(category_ids)) != 1
+        ):
+            raise ReceiptProposalError(
+                "preserve_split_structure requires at least two allocations in one resolved category"
+            )
+
     approve = proposal.get("approve_after_verification", True)
     if not isinstance(approve, bool):
         raise ReceiptProposalError("approve_after_verification must be true or false")
     return {
-        "version": PROPOSAL_VERSION,
+        "version": version,
+        **({"preserve_split_structure": True} if preserve_split else {}),
         "plan_id": plan_id,
         "transaction_id": transaction.get("id"),
         "expected": invariants,

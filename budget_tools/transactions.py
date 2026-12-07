@@ -396,6 +396,7 @@ def _cmd_transactions_receipt_existing(
                 "transaction": _transaction_detail(current),
                 "proposal": {
                     "receipt": proposal["receipt"],
+                    **_split_preservation_review(proposal),
                     "parent_memo": proposal["parent_memo"],
                     "allocations": proposal["allocations"],
                     "approve_after_verification": proposal["approve_after_verification"],
@@ -414,7 +415,7 @@ def _cmd_transactions_receipt_existing(
                 if payload.get("subtransactions")
                 else "draft-receipt-categorize"
             )
-            raise CliError(f"Use transactions {correct} for this proposal category count")
+            raise CliError(f"Use transactions {correct} for this proposal shape")
         if existing_split:
             raise CliError(
                 "Existing split lines cannot be changed through the YNAB API; run assess-receipt"
@@ -587,11 +588,11 @@ def _validated_receipt_proposal(
 
 
 def _receipt_payload(proposal: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    """Choose regular or split shape from distinct resolved category IDs."""
+    """Choose the payload shape from resolved categories and validated intent."""
     parent_memo = proposal.get("parent_memo")
     # None means preserve the existing memo; an explicit empty string clears it.
     categories = {a["category_id"] for a in proposal["allocations"]}
-    if len(categories) == 1:
+    if len(categories) == 1 and proposal.get("preserve_split_structure") is not True:
         return {
             "category_id": next(iter(categories)),
             "memo": current.get("memo") if parent_memo is None else parent_memo,
@@ -610,6 +611,14 @@ def _receipt_payload(proposal: dict[str, Any], current: dict[str, Any]) -> dict[
             for item in proposal["allocations"]
         ],
     }
+
+
+def _split_preservation_review(proposal: dict[str, Any]) -> dict[str, bool]:
+    return (
+        {"preserve_split_structure": True}
+        if proposal.get("preserve_split_structure") is True
+        else {}
+    )
 
 
 def _receipt_draft_shape(
@@ -639,6 +648,7 @@ def _receipt_draft_shape(
         "payload": payload,
         "proposal": proposal,
         "changes": {
+            **_split_preservation_review(proposal),
             "parent_memo": payload["memo"],
             "allocations": proposal["allocations"],
             "approve_after_verification": proposal["approve_after_verification"],
@@ -651,6 +661,7 @@ def _receipt_draft_shape(
             "allocation_count": len(proposal["allocations"]),
             "category_count": len({a["category_id"] for a in proposal["allocations"]}),
             "transaction_shape": "split" if payload.get("subtransactions") else "regular",
+            **_split_preservation_review(proposal),
         },
     }
 

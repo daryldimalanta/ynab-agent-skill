@@ -320,7 +320,7 @@ class QualityTests(unittest.TestCase):
 
     def test_full_gate_requires_purchase_fault_runner(self):
         self.assertIn(("validation.audit_purchase_checks", 8), quality.MUTATIONS)
-        self.assertIn(("validation.audit_single_category_checks", 5), quality.MUTATIONS)
+        self.assertIn(("validation.audit_single_category_checks", 8), quality.MUTATIONS)
         self.assertIn(("validation.audit_scheduled_checks", 18), quality.MUTATIONS)
         self.assertIn(("validation.audit_category_creation_checks", 12), quality.MUTATIONS)
         self.assertIn(("validation.audit_preference_checks", 27), quality.MUTATIONS)

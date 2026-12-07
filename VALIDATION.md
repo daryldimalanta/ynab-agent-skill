@@ -1,5 +1,21 @@
 # Validation
 
+## Receipt guidance review — 0.14.0 (2026-12-07 UTC)
+
+The agent instructions now specify proposal version 1 by default and version 2 for intentional same-category rows. On base `303957528433d79837e61fa4577d416e22f06068`, the tested source digest was `2a86bd8e42f643bf94893a137bcda8c8248c04bb8aea11c2f8ce4f7e7026b47b`. The checkout used Python 3.12.15 on Darwin 27.2.0 arm64.
+
+`.venv/bin/python -B -m tools.quality full` passed 411 core tests, 101 safety tests and all 101 mutation checks. `.venv/bin/python -B -m tools.quality full --check-report tmp/quality/20261207T082209714329Z.json`, `.venv/bin/python -B -m tools.dev_checks` and `git diff --check` exited 0. These results cover offline behavior. Model interpretation and live YNAB behavior remain unverified.
+
+## Intentional same-category receipt splits — 0.14.0 (2026-12-07 UTC)
+
+The positive synthetic conversion test failed on 0.13.6 because the old validator rejected proposal version 2. It passed on the candidate with three preserved rows, exact independent readback and a separate approval request. The focused single-category suite ran 23 tests. The eight registered single-category mutation controls passed, and their eight injected faults were exercised and detected. Three new faults cover ignored preservation intent, inconsistent sealed intent and an unauthorized purchase split.
+
+The guarded checkout-interpreter run `.venv/bin/python -B -m tools.quality full` exited 0 with 411 core and 101 safety tests and zero failures, errors or skips. All 101 registered faults across nine runners were exercised and detected. The earlier run used a global interpreter and hit the launcher bootstrap during diagnosis. An independent inventory test also needed its expected count updated from five to eight. The final run used the project interpreter and corrected test inventory.
+
+The report is `tmp/quality/20261207T081202637688Z.json`. The same full command with `--check-report` and that path exited 0. Base revision `303957528433d79837e61fa4577d416e22f06068`, tested source digest `a25e7ecee5894c0023d1c281a4a6684ea64e68017418bb28ba88b94c68a004db`, Python 3.12.15 on Darwin 27.2.0 arm64. The digest excludes this reporting document. `python3 -B -m tools.dev_checks` passed lint, formatting and 21-module typing. `uv lock --check --offline --no-cache` and `git diff --check` exited 0.
+
+These checks used synthetic transactions. The chat interpretation cases remain unevaluated. Live API behavior, host installation and live preference rollout remain unverified.
+
 ## Partial draft and observation checks for 0.13.6 (2026-12-07 UTC)
 
 On implementation commit `15a025d`, `python3 -B -m tools.dev_checks` passed with 46 formatted files and 21 strict mypy modules. The offline `tools.quality quick` and `tools.quality full` runs completed successfully on Python 3.12.15, Darwin 27.2.0 arm64. Their local reports are `tmp/quality/20261207T043922163565Z.json` and `tmp/quality/20261207T044239493795Z.json`. Matching `--check-report` commands exited 0. The full checker exited 1 for the quick report, the previous release's full report, and four independent copies with one new fault missing or unexercised.

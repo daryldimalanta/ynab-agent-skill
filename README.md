@@ -109,11 +109,11 @@ Application acquires draft and plan-scoped category locks, checks durable unreso
 
 ## Single-category transactions
 
-CLI 0.10.0 drafts a regular transaction whenever receipt allocations or selected purchase units resolve to one distinct category ID, regardless of item count. Multiple categories retain split rows. `transactions assess-receipt` routes single-category receipts to `transactions draft-receipt-categorize TRANSACTION_ID --proposal PATH`; explicit `draft-receipt-split` requires multiple categories. Receipt creation selects the shape automatically. Receipt evidence, approval after readback, expiry, locks and recovery remain enforced for both shapes.
+A receipt or purchase with one resolved category defaults to a regular transaction. Multiple categories use split rows. CLI 0.14.0 also supports an intentional same-category split on an existing receipt transaction. The agent uses a private version 2 proposal with `preserve_split_structure` set to true when a chat request or applicable preference calls for separate rows. Use `transactions assess-receipt TRANSACTION_ID --proposal PATH` and follow its suggested command. Receipt creation and purchase workflows use the default shape. See the [receipt proposal reference](skills/ynab-agent-skill/references/proposal.md#preserving-same-category-rows-cli-0140).
 
 For regular receipts, compose the complete final parent memo for review; allocation memos remain private proposal evidence. Purchase regular entries retain complete item recovery details in a bounded parent memo, including compact multi-item records. If any generated parent or category split memo exceeds 500 characters, the agent proposes an accurate condensed version with its character count for draft review. Each memo has its own limit, including in multi-category transactions. Required receipt details and structured purchase recovery data must survive condensation; when they still cannot fit, drafting remains blocked for focused clarification instead of adding same-category splits or truncating evidence. Only the uncovered purchase remainder must fit when earlier items are already posted.
 
-Older pending receipt or purchase drafts proposing new single-category splits require fresh review. Do not rewrite their sealed payloads. Reconcile uncertain writes against the original intent first; approval-only resume preserves an already-written categorization. Existing posted splits remain intact and may require native correction.
+Older pending receipt or purchase drafts proposing new single-category splits without sealed preservation intent require fresh drafting and review. Do not rewrite their sealed payloads. Reconcile uncertain writes against the original intent first; approval-only resume preserves an already-written categorization. Existing posted splits remain intact and may require native correction.
 
 ## Credentials and private state
 
@@ -326,7 +326,7 @@ An optional wheel packages the CLI and `budget_tools` only; the skill still uses
 
 ```sh
 uv build --wheel --out-dir /private/tmp/ynab-public-wheel
-.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.13.6-py3-none-any.whl
+.venv/bin/python -B -m tools.check_wheel /private/tmp/ynab-public-wheel/ynab_agent_skill-0.14.0-py3-none-any.whl
 ```
 
 Replace the filename with the version reported by the build. `pyproject.toml` derives it from `budget_tools/__init__.py`. The checker rejects extra/missing files and requires exact package source bytes, license, metadata and both command aliases. Private state, preferences, tests, handoffs, receipts and host installations are excluded. Installing a wheel into a separate virtual environment does not migrate credentials, state, host preferences or executable locations. Inspect the exact artifact again after source changes; no build command publishes it. Only macOS behavior has been verified even though Python wheel metadata uses a generic platform tag.

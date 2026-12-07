@@ -1,4 +1,4 @@
-# Receipt proposal version 1
+# Receipt proposals
 
 Keep actual proposals in private local storage, not this repository. The following is a fictional schema example with placeholders, not a usable financial instruction.
 
@@ -41,10 +41,14 @@ For explicitly requested creation only, `transaction_id` must be null, and expec
 
 The validator checks arithmetic and known API constraints. It cannot prove that receipt interpretation, the category guidance, or tax attribution is correct. Keep unresolved evidence in `receipt.unresolved`; any entry blocks application.
 
-## Transaction shape (CLI 0.10.0)
+## Transaction shape
 
-The resolved category IDs determine shape. One category posts the full signed amount directly on a regular transaction, even when several allocations use different references to that same ID. Multiple categories post split rows. `allocations` remain itemized private evidence in both cases; the proposal version and required fields are unchanged.
+The resolved category IDs determine the default shape. One category posts the full signed amount directly on a regular transaction even when several references resolve to that ID. Multiple categories post split rows. Use `assess-receipt` to select the appropriate command. For regular transactions, put meaningful details in the reviewed parent memo. Allocation memos remain private evidence. Receipt creation uses the default shape.
 
-Use `assess-receipt` to select `draft-receipt-categorize` for one category or `draft-receipt-split` for multiple categories. Explicit split drafting rejects single-category proposals. `draft-receipt-create` selects the appropriate shape automatically. Draft review shows `transaction_shape`, `category_count`, allocations and the exact posted parent memo. For regular transactions, prepare that memo with all meaningful details; allocation memos are not automatically appended or uploaded separately. Existing parent preserve/clear rules still apply.
+### Preserving same-category rows (CLI 0.14.0)
 
-Existing split corrections remain manual. Older pending drafts requesting a single-category split need fresh review; uncertain writes are reconciled against their original stored payload, never silently converted or replayed.
+When the user requests separate rows in chat or applicable verified preferences call for them, the agent sets `"version": 2` and `"preserve_split_structure": true` in its private proposal. Use the same evidence, balance and memo rules as version 1. The field accepts JSON booleans. Omitted or false keeps the default. True requires version 2, an existing transaction, and at least two allocations that resolve to the same nonempty category ID. Reject a one-row proposal or multiple category IDs with the field set to true. Older clients reject version 2 at validation.
+
+Assess first, then use `draft-receipt-split` for an eligible regular target. A matching existing split may be approved separately. Correct mismatched existing rows manually in YNAB. New receipt creation and purchase batches keep their existing shape rules. The review includes the preservation intent, transaction shape, category count, allocation count, row amounts and memos, and exact parent memo.
+
+Older pending same-category split drafts without sealed intent require fresh drafting and review. Reconcile uncertain writes against their original stored payload. Approval-only recovery preserves rows already written.

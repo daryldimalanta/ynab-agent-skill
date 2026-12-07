@@ -90,6 +90,29 @@ def main():
             RECEIPTS + "test_wrong_category_or_unexpected_split_blocks_approval",
         ),
         (
+            "ignore_same_category_split_opt_in",
+            transactions,
+            "_receipt_payload",
+            lambda proposal, current: original_payload(
+                dict(proposal, preserve_split_structure=False), current
+            ),
+            RECEIPTS + "test_preserve_same_category_split_and_verify_before_approval",
+        ),
+        (
+            "allow_inconsistent_same_category_split_intent",
+            transaction_workflow,
+            "_require_receipt_category_shape",
+            lambda *a: None,
+            RECEIPTS + "test_sealed_preservation_requires_matching_intent_and_rows",
+        ),
+        (
+            "allow_same_category_purchase_split_at_apply",
+            transaction_workflow,
+            "require_category_shape",
+            lambda *a: None,
+            PURCHASES + "test_legacy_pending_same_category_purchase_split_requires_fresh_batch",
+        ),
+        (
             "allow_obsolete_single_category_split",
             transaction_workflow,
             "require_category_shape",

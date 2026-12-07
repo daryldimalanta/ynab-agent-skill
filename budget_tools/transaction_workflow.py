@@ -17,6 +17,7 @@ from typing import Any
 from budget_tools import deletion
 from budget_tools.api import ApiError, YnabClient
 from budget_tools.errors import CliError
+from budget_tools.receipts import SPLIT_PRESERVATION_PROPOSAL_VERSION
 from budget_tools.state import StateStore
 from budget_tools.transactions import (
     _extract_saved_transaction,
@@ -288,6 +289,70 @@ def require_category_shape(payload: dict[str, Any]) -> None:
         )
 
 
+def _require_receipt_category_shape(draft: dict[str, Any]) -> None:
+    """Require sealed preservation intent and an exact eligible write shape."""
+    proposal, summary, changes = (draft[key] for key in ("proposal", "summary", "changes"))
+    payload = draft["payload"]
+    intent = "preserve_split_structure"
+    if all(intent not in section for section in (proposal, summary, changes)):
+        require_category_shape(payload)
+        return
+
+    error = "Same-category split requires a matching reviewed conversion draft"
+    before = draft.get("before_detail") or {}
+    if (
+        draft["operation"] != "receipt_split"
+        or not draft.get("transaction_id")
+        or before.get("subtransactions") != []
+        or proposal.get("version") != SPLIT_PRESERVATION_PROPOSAL_VERSION
+        or not all(section.get(intent) is True for section in (proposal, summary, changes))
+    ):
+        raise CliError(error)
+
+    allocations = proposal.get("allocations")
+    if not isinstance(allocations, list) or len(allocations) < 2:
+        raise CliError(error)
+    if allocations != changes.get("allocations"):
+        raise CliError(error)
+    rows: list[dict[str, Any]] = []
+    for allocation in allocations:
+        if not isinstance(allocation, dict):
+            raise CliError(error)
+        category_id = allocation.get("category_id")
+        amount = allocation.get("amount_milliunits")
+        memo = allocation.get("memo")
+        if (
+            not isinstance(category_id, str)
+            or not category_id.strip()
+            or type(amount) is not int
+            or not amount
+            or not isinstance(memo, str)
+            or not memo.strip()
+        ):
+            raise CliError(error)
+        rows.append({"category_id": category_id, "amount": amount, "memo": memo})
+
+    expected_amount = proposal.get("expected", {}).get("amount_milliunits")
+    if (
+        type(expected_amount) is not int
+        or sum(row["amount"] for row in rows) != expected_amount
+        or any((row["amount"] < 0) != (expected_amount < 0) for row in rows)
+        or len({row["category_id"] for row in rows}) != 1
+        or summary.get("category_count") != 1
+        or summary.get("allocation_count") != len(rows)
+        or summary.get("transaction_shape") != "split"
+        or payload.get("approved") is not False
+        or payload
+        != {
+            "category_id": None,
+            "memo": changes.get("parent_memo"),
+            "approved": False,
+            "subtransactions": rows,
+        }
+    ):
+        raise CliError(error)
+
+
 def _revalidate_draft_target(
     draft: dict[str, Any], store: StateStore, client: YnabClient, plan_id: str
 ) -> None:
@@ -420,10 +485,9 @@ def _apply_draft_locked(
     the draft lock plus the transaction lock when a target ID is known.
     """
     _check_draft_age(draft)
-    if (
-        draft.get("workflow") in {"receipt_split", "purchase_step"}
-        and draft["operation"] != "receipt_approval"
-    ):
+    if draft.get("workflow") == "receipt_split" and draft["operation"] != "receipt_approval":
+        _require_receipt_category_shape(draft)
+    elif draft.get("workflow") == "purchase_step":
         require_category_shape(draft["payload"])
     plan_id = draft["plan_id"]
 

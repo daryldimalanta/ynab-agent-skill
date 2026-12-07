@@ -385,4 +385,6 @@ def _draft_public(draft: dict[str, Any]) -> dict[str, Any]:
             "allocations": proposal.get("allocations"),
             "approve_after_verification": proposal.get("approve_after_verification"),
         }
+        if draft.get("changes", {}).get("preserve_split_structure") is True:
+            result["receipt_review"]["preserve_split_structure"] = True
     return result

@@ -684,7 +684,7 @@ def _add_transactions_parser(commands: argparse._SubParsersAction[argparse.Argum
     categorize_parser.add_argument("--proposal", required=True)
     receipt_parser = transaction_commands.add_parser(
         "draft-receipt-split",
-        help="Draft a receipt split requiring at least two distinct categories",
+        help="Draft a receipt split, including explicitly preserved same-category rows",
     )
     receipt_parser.add_argument("transaction_id")
     receipt_parser.add_argument(

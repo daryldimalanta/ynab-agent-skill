@@ -112,7 +112,7 @@ Use the reference's read-only recovery and explicit adoption/finalization routes
 
 Before composing parent or category-line memos, read [memo guidance](references/memos.md). Measure each complete parent and split memo independently. If generated text exceeds 500 characters, proactively propose a condensed version with its character count for the concrete draft review, following the reference's preservation and purchase-recovery rules. This applies to both regular and multi-category transactions; a short parent does not excuse an overlong category split memo.
 
-Translate the receipt and the user's instructions into proposal version 1. Store it only in a private local JSON file under the local application directory or `/private/tmp`, owned by the current user with mode `600`. Do not put it in source control.
+Use receipt proposal version 1 by default. To preserve separate rows in a single category on an existing transaction, use version 2 with `preserve_split_structure: true` as described below. Store it only in a private local JSON file under the local application directory or `/private/tmp`, owned by the current user with mode `600`. Do not put it in source control.
 
 Required proposal content:
 
@@ -129,7 +129,9 @@ Multiple tenders are currently blocked: do not omit a known payment to make the 
 
 For the exact JSON field layout, read [the proposal reference](references/proposal.md) when preparing a proposal.
 
-Requires CLI 0.10.0 for regular receipt categorization. Count distinct resolved category IDs, not items or allocation rows: exactly one category uses a regular transaction; two or more use a split. Multiple receipt items, tax, discounts or tip details alone do not require splitting. Preserve all receipt evidence in the private proposal; compose and review the complete final parent memo for regular transactions using [memo guidance](references/memos.md).
+Requires CLI 0.10.0 for regular receipt categorization. One resolved category defaults to a regular transaction. Multiple categories use split rows. Multiple receipt items, tax, discounts or tip details alone do not require splitting. Keep itemized receipt evidence in the private proposal and review the complete parent memo for a regular transaction using [memo guidance](references/memos.md).
+
+CLI 0.14.0 supports preserving separate rows in one category for an existing transaction. Use it when the user's request or a verified applicable preference calls for separate rows and the evidence supports each allocation. Use the ordinary receipt assessment and split commands. If the installed CLI cannot preserve the requested rows, pause before changing either transaction and explain what is missing. In chat, show the category, each row's amount and memo, the total and the parent memo. Use the normal reviewed-draft approval flow.
 
 Run `transactions assess-receipt TRANSACTION_ID --proposal PATH` first. Follow its route:
 
@@ -140,6 +142,12 @@ Run `transactions assess-receipt TRANSACTION_ID --proposal PATH` first. Follow i
 - `already_approved`: report it. Do not silently unapprove or recategorize it.
 
 Pending bank transactions excluded from the API cannot be processed. A receipt with no unique transaction match must not create a substitute transaction.
+
+## Bank imports replacing posted scheduled occurrences
+
+When requested and supported by applicable preferences, distinguish the bank import, the superseded posted occurrence and the recurring schedule. Establish the unique match, scheduled date, current bill amounts, exact rows and memo sources. Preflight all steps before any write. Check installed support for the split, target eligibility, allocation validation and deletion protections. Explain any blocker before changing either record.
+
+Present the sequence and distinguish a preview from an executable draft. If the import needs a date, flag or other regular-transaction update first, get approval for that draft and verify its readback. Reread the import, refresh the proposal against its current invariants and present the concrete split draft for approval. Apply it once and verify the parent and every row. Only then prepare a separate deletion draft for the exact superseded posted occurrence. Recheck both records and deletion protections, obtain approval and verify deletion and the surviving import. Leave the recurring template and future occurrences intact. If interrupted, report each verified change and what remains. Reconcile uncertain writes against the original intent before continuing.
 
 ## Explicitly requested new transactions
 
@@ -176,7 +184,7 @@ drafts apply DRAFT_ID --confirm DRAFT_ID
 
 Receipt application saves regular or split categorization while unapproved, reads it back, verifies transaction identity, merchant, account, date, total, cleared/deletion/transfer/import state, parent memo, the direct category and absence of split rows for a regular transaction, or every split row, then separately approves and verifies the final state. A mismatch blocks approval. An approval failure does not repeat conversion or creation.
 
-Use `drafts reconcile DRAFT_ID` after an uncertain or interrupted write. It only reads current API state. Recovery applies to regular categorization, conversions, new creations, and approvals of existing splits. Older pending receipt/purchase drafts that would create a single-category split require a fresh regular draft and review. Reconcile an uncertain older write against its original sealed payload before considering any replacement; existing approval-only drafts and approval-only resume never rewrite its categorization. Existing posted splits are not automatically collapsed. If categorization is correct but approval is pending, present that state and use `drafts resume DRAFT_ID --confirm DRAFT_ID` only after the existing draft remains authorized. Never blindly retry an uncertain creation or conversion. A lost creation response without a known ID requires independent evidence; never guess the ID from the amount alone.
+Use `drafts reconcile DRAFT_ID` after an uncertain or interrupted write. It only reads current API state. Recovery applies to regular categorization, conversions, new creations, and approvals of existing splits. Older pending receipt or purchase drafts without sealed preservation intent require fresh drafting and review if they would introduce a single-category split. Reconcile an uncertain older write against its original sealed payload before considering any replacement; existing approval-only drafts and approval-only resume never rewrite its categorization. Existing posted splits are not automatically collapsed. If categorization is correct but approval is pending, present that state and use `drafts resume DRAFT_ID --confirm DRAFT_ID` only after the existing draft remains authorized. Never blindly retry an uncertain creation or conversion. A lost creation response without a known ID requires independent evidence; never guess the ID from the amount alone.
 
 Apply and resume both enforce the 24-hour expiry. Reviewed content is sealed; changes require a new reviewed draft. Older unsealed drafts cannot be applied, but do not automatically replace an uncertain creation. Local locks coordinate ynab-agent-skill callers, but another YNAB client can still change a transaction after its final read. Do not expose the private audit wholesale.
 
