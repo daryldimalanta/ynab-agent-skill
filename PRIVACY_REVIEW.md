@@ -10,6 +10,12 @@ Before publishing, inspect selected file bytes, all included Git objects and com
 
 Copyright attribution is retained intentionally; the project does not claim contributor anonymity. Current source verification and limits are recorded in [VALIDATION.md](VALIDATION.md).
 
+## Partial draft and observation review for 0.13.6 (2026-12-07 UTC)
+
+Reviewed the 100 tracked files, all 34 unpublished commits through implementation commit `15a025d`, their patches and messages, and the configured public noreply author and committer identity. Checked for local paths, private storage, provider links and identifiers, personal or financial conventions, secrets and private artifacts. The release tests use synthetic sealed drafts and observation records. No private-data findings were identified within the review scope.
+
+The offline wheel contained 27 allowlisted files. The source archive contained 56 entries, including 52 regular files and no links. The packaged source matched the reviewed bytes. Private preferences, host backups, and handoff records remain outside the public repository.
+
 ## Verification and preference preflight review for 0.13.5 (2026-12-06 UTC)
 
 Reviewed the 100 tracked files and all 32 unpublished commits through `2473744`, including patches, messages, and the configured public noreply identity. The review included checks for local paths, private storage, provider links and identifiers, contact details, personal payment and memo conventions, secrets, and private artifacts. Candidate matches reviewed were synthetic fixture addresses, public dependency URLs and hashes, and historical public source-verification digests. No private-data findings were identified in that scope.

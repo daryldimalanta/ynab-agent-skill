@@ -1,5 +1,13 @@
 # Validation
 
+## Partial draft and observation checks for 0.13.6 (2026-12-07 UTC)
+
+On implementation commit `15a025d`, `python3 -B -m tools.dev_checks` passed with 46 formatted files and 21 strict mypy modules. The offline `tools.quality quick` and `tools.quality full` runs completed successfully on Python 3.12.15, Darwin 27.2.0 arm64. Their local reports are `tmp/quality/20261207T043922163565Z.json` and `tmp/quality/20261207T044239493795Z.json`. Matching `--check-report` commands exited 0. The full checker exited 1 for the quick report, the previous release's full report, and four independent copies with one new fault missing or unexercised.
+
+The two new regression methods recorded four expected assertion failures on the 0.13.5 baseline and both passed on 0.13.6. They cover retained parent and split memos in partial draft-phase updates, required update payloads at pre-apply, and validated purchase observations with standalone execution guards intact. The full gate passed 403 core and 101 safety tests with zero failures, errors or skips. All 98 registered faults were exercised and detected across nine runners, including 27 preference faults. The two new faults produced one and three targeted assertion failures respectively, with zero errors or skips. The previous 96 registered faults remain present.
+
+Guarded `sys.monitoring` coverage on an isolated candidate snapshot counted 6,724/7,265 (92.6%) positive executable lines for the package and 1,022/1,053 (97.1%) in the preference validator. The 0.13.5 counts were 6,707/7,248 and 1,005/1,036 respectively. The offline lock, wheel and source archive checks passed. All four launchers reported 0.13.6 and preference preflight help rendered successfully. Verification used synthetic data. Live service behavior and native skill discovery in a fresh session are outside this evidence.
+
 ## Verification and preference preflight for 0.13.5 (2026-12-06 UTC)
 
 The candidate `2473744` passed `python3 -B -m tools.dev_checks` (46 formatted files and 21 strict mypy modules), `python3 -B -m tools.quality quick`, `python3 -B -m tools.quality full`, and `uv lock --check --offline --no-cache`. The quick report is `tmp/quality/20261206T211448742765Z.json`. The full report is `tmp/quality/20261206T211519566879Z.json`. Both passed their matching `--check-report` checks under Python 3.12.15 on Darwin 27.2.0 arm64. Full mode rejected the quick report, the 0.13.4 report, and nine independently modified reports with controlled exit 1. Changes to the report during these checks used synthetic test evidence and temporary local copies.
